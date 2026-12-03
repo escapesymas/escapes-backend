@@ -3542,9 +3542,10 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
               const order = orderRes.rows[0];
               let customerName = '';
               try { customerName = JSON.parse(order.shipping_data || '{}').firstName || ''; } catch {}
+              // Sale desde web@ (buzón que solo recibe informes DMARC): sin «responder a», la respuesta del cliente no la lee nadie.
               await sendTemplatedEmail('order-note', toEmail, {
                 orderId, orderDate: order.created_at, customerName, note: String(note),
-              });
+              }, { replyTo: 'info@escapesymas.com' });
             }
           } catch(e) {
             console.error('Error sending note email:', e);
