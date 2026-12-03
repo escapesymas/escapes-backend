@@ -43,6 +43,17 @@ export interface OrderInsight {
 const toIso = (v: any): string | null => (v ? new Date(v).toISOString() : null);
 const numOrNull = (v: any): number | null => (v === null || v === undefined || v === '' || isNaN(Number(v)) ? null : Number(v));
 
+const KIND_ORDER: Record<TimelineEvent['kind'], number> = { pedido: 0, stripe: 1, pago: 2, estado: 3, factura: 4 };
+
+/**
+ * Ordena la línea de tiempo por instante. Stripe da la hora en segundos enteros y la tienda con milisegundos, así que el intento de pago
+ * salía unos ms antes de «Pedido creado»: dentro del mismo segundo manda el orden lógico (pedido, Stripe, pago, estado, factura).
+ */
+export function sortTimeline(events: TimelineEvent[]): TimelineEvent[] {
+  return [...events].sort((a, b) =>
+    a.at.slice(0, 19).localeCompare(b.at.slice(0, 19)) || KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || a.at.localeCompare(b.at));
+}
+
 function statusLogEvents(rows: any[]): TimelineEvent[] {
   return rows.map((r) => {
     const from = r.old_status ? ORDER_STATUS_ES[r.old_status] || r.old_status : '—';
@@ -103,14 +114,14 @@ export async function getOrderInsight(orderId: number, stripe: any, mode: 'live'
   }, snap);
 
   // ── Línea de tiempo ──
-  const timeline: TimelineEvent[] = [
+  const events: TimelineEvent[] = [
     { at: new Date(o.created_at).toISOString(), kind: 'pedido', tone: 'info', title: 'Pedido creado', detail: `Total ${eur(Number(o.total) || 0)}` },
     ...snap.attempts.map(attemptEvent),
     ...(o.paid_at ? [{ at: new Date(o.paid_at).toISOString(), kind: 'pago' as const, tone: 'ok' as const, title: 'Pago registrado en la tienda', detail: o.payment_method ? String(o.payment_method) : undefined }] : []),
     ...statusLogEvents(logRes.rows),
     ...(invoice ? [{ at: invoice.issuedAt, kind: 'factura' as const, tone: verdict.stripeConfirmsPaid === false ? 'warn' as const : 'info' as const, title: `Factura emitida ${invoice.number}`, detail: verdict.stripeConfirmsPaid === false ? 'El pedido no estaba cobrado en ese momento' : undefined }] : []),
   ];
-  timeline.sort((a, b) => a.at.localeCompare(b.at));
+  const timeline = sortTimeline(events);
 
   // ── Cliente ──
   const c = customerRes.rows[0];
