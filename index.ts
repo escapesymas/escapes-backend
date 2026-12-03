@@ -69,6 +69,8 @@ import { startAndreaniStockCron } from './lib/andreani-service.js';
 import { ensureCompatModels } from './lib/compat.js';
 import { runMigrations } from './lib/migrate.js';
 import { backfillCatalogColumns } from './lib/catalog-backfill.js';
+import { setOrdersStatus } from './lib/order-status.js';
+import { getOrderInsight } from './lib/order-insight.js';
 
 // Initialize Sentry as early as possible so subsequent unhandled errors are
 // captured. No-op when SENTRY_DSN is unset (local dev).
@@ -3357,6 +3359,10 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
             invoiceNumber: invCheck.rows.length > 0 ? (invCheck.rows[0] as any).invoice_number : null,
             refunded_amount: Number(order.refunded_amount) || 0,
             stripe_charge_id: order.stripe_charge_id,
+            // Pago según la tienda (sin consultar Stripe): permite ver de un vistazo qué pedidos no están cobrados.
+            paidAt: order.paid_at ? new Date(order.paid_at).toISOString() : null,
+            paymentMethod: order.payment_method || null,
+            lastPaymentError: order.last_payment_error || null,
             refundRequests: (refundReqs.get(order.id) || []).map(refundRequestView),
           });
         }
@@ -3376,11 +3382,8 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
         const { orderId, status, reason } = req.body;
         if (!orderId || !status) return res.status(400).json({ error: 'Faltan datos' });
         const prev = (await pool.query('SELECT id, status, shipping_data, created_at FROM orders WHERE id = $1', [parseInt(orderId)])).rows[0];
-        await db.execute(sql`
-          UPDATE orders
-          SET status = ${status}
-          WHERE id = ${parseInt(orderId)}
-        `);
+        // El responsable sale del token de sesión (nunca de lo que mande el cliente): queda en el historial del pedido.
+        await setOrdersStatus([parseInt(orderId)], String(status), String(jwtUser?.email || `usuario ${jwtUser?.user_id ?? '?'}`), 'panel');
 
         // Aviso al cliente al cancelar (solo la primera vez).
         if (status === 'cancelled' && prev && prev.status !== 'cancelled') {
@@ -3483,11 +3486,7 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
         const { orderIds, status } = req.body;
         if (!orderIds || !Array.isArray(orderIds) || !status) return res.status(400).json({ error: 'Faltan datos' });
         
-        await db.execute(sql`
-          UPDATE orders
-          SET status = ${status}
-          WHERE id = ANY(${orderIds})
-        `);
+        await setOrdersStatus(orderIds.map((x: any) => parseInt(x)), String(status), String(jwtUser?.email || `usuario ${jwtUser?.user_id ?? '?'}`), 'lote');
 
         if (status === 'processing' || status === 'completed') {
           for (const id of orderIds) {
@@ -3499,6 +3498,16 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
           }
         }
         return res.json({ success: true });
+      }
+
+      // Ficha ampliada del pedido: estado REAL del pago en Stripe (en vivo, solo lectura), línea de tiempo, cliente, importes y origen.
+      case 'order-insight': {
+        const oid = parseIntSafe((req.query as any).orderId);
+        if (!oid) return res.status(400).json({ error: 'Falta orderId' });
+        const mode = String(stripeLiveKey || '').startsWith('sk_test_') ? 'test' : 'live';
+        const insight = await getOrderInsight(oid, getStripeClient(req), mode);
+        if (!insight) return res.status(404).json({ error: 'Pedido no encontrado' });
+        return res.json(insight);
       }
 
       case 'get-order-notes': {
