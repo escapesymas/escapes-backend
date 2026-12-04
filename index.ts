@@ -41,6 +41,7 @@ import { orderEmailItems } from './lib/order-emails.js';
 import { processImage, detectImageType, ImageRejected, IMAGE_MIME } from './lib/image-sandbox.js';
 import { formatOrderNumber } from './lib/email-templates.js';
 import { REFUND_REASONS, REFUNDABLE_STATUSES, REFUND_REASON_MIN, REFUND_REASON_MAX, refundEstimate, refundRequestsByOrder, refundRequestView, type RefundLine } from './lib/refunds.js';
+import { orderMessagesByOrder, orderMessageView, canReplyToOrder, cleanOrderMessage } from './lib/order-messages.js';
 import Stripe from 'stripe';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { quoteOrder, shippingFor, hasPreviousPaidOrder, MAX_EXTRA_DISCOUNT_PERCENT } from './lib/order-pricing.js';
@@ -2276,6 +2277,17 @@ const formsLimiter = rateLimit({
   message: { error: 'Demasiados envíos. Por favor, espera 15 minutos.' }
 });
 
+// Respuestas del cliente a los mensajes de su pedido: aparte de formsLimiter para que
+// una conversación no le bloquee el formulario de contacto ni las garantías.
+const orderMessageLimiter = rateLimit({
+  keyGenerator: clientKey,
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Has enviado muchos mensajes seguidos. Espera unos minutos.' }
+});
+
 // Validación de cupones: frena la búsqueda de códigos a base de probar.
 const couponLimiter = rateLimit({
   keyGenerator: clientKey,
@@ -3542,9 +3554,10 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
               const order = orderRes.rows[0];
               let customerName = '';
               try { customerName = JSON.parse(order.shipping_data || '{}').firstName || ''; } catch {}
-              // Sale desde web@ (buzón que solo recibe informes DMARC): sin «responder a», la respuesta del cliente no la lee nadie.
+              // Con cuenta, el cliente contesta desde «Mis pedidos» (la nota ya está allí). El «responder a»
+              // es la red de seguridad: sale desde web@, buzón que solo recibe informes DMARC y nadie lee.
               await sendTemplatedEmail('order-note', toEmail, {
-                orderId, orderDate: order.created_at, customerName, note: String(note),
+                orderId, orderDate: order.created_at, customerName, note: String(note), inAccount: Boolean(order.user_id),
               }, { replyTo: 'info@escapesymas.com' });
             }
           } catch(e) {
@@ -5833,11 +5846,14 @@ app.get('/api/orders/my-orders', requireAuth, async (req: any, res: any) => {
     const ordersRes = await db.execute(sql`
       SELECT * FROM orders WHERE user_id = ${userId} ORDER BY created_at DESC
     `);
-    const refundReqs = await refundRequestsByOrder(ordersRes.rows.map((o: any) => o.id));
+    const orderIds = ordersRes.rows.map((o: any) => o.id);
+    const refundReqs = await refundRequestsByOrder(orderIds);
+    const messagesByOrder = await orderMessagesByOrder(orderIds);
 
     const result = [];
     for (const rawOrder of ordersRes.rows) {
       const order = rawOrder as any;
+      const messages = messagesByOrder.get(order.id) || [];
       const itemsRes = await db.execute(sql`
         SELECT oi.*, p.name as product_name, p.images as product_images
         FROM order_items oi
@@ -5862,6 +5878,8 @@ app.get('/api/orders/my-orders', requireAuth, async (req: any, res: any) => {
         refunded: refundedCents / 100,
         refundRequests: requests,
         canRequestRefund: REFUNDABLE_STATUSES.includes(order.status) && !hasPending && refundedCents < Number(order.total),
+        messages: messages.map(orderMessageView),
+        canMessage: canReplyToOrder(messages),
         items: itemsRes.rows.map(rawItem => {
           const item = rawItem as any;
           // images es jsonb: llega ya como array (o como texto en filas antiguas).
@@ -5883,6 +5901,51 @@ app.get('/api/orders/my-orders', requireAuth, async (req: any, res: any) => {
   } catch (err: any) {
     console.error('[MY ORDERS ERROR]:', err);
     res.status(500).json({ error: err.message });
+  }
+});
+
+// Respuesta del cliente a un mensaje de su pedido, desde «Mis pedidos» de su cuenta.
+// Llega al panel (notas del pedido, «Respuesta del cliente»), con aviso push y correo a info@.
+app.post('/api/orders/:id/messages', requireAuth, orderMessageLimiter, async (req: any, res: any) => {
+  try {
+    const orderId = parseInt(String(req.params.id), 10);
+    if (!Number.isFinite(orderId)) return res.status(400).json({ error: 'Pedido no válido' });
+    const clean = cleanOrderMessage(req.body?.text);
+    if ('error' in clean) return res.status(400).json({ error: clean.error });
+
+    const order = (await pool.query('SELECT id, user_id, shipping_data, created_at FROM orders WHERE id = $1 AND user_id = $2', [orderId, req.user.user_id])).rows[0];
+    if (!order) return res.status(404).json({ error: 'Pedido no encontrado' });
+    const thread = (await orderMessagesByOrder([orderId])).get(orderId) || [];
+    if (!canReplyToOrder(thread)) return res.status(409).json({ error: 'Este pedido no tiene mensajes a los que responder.' });
+
+    const c = orderContact(order);
+    const ins = await pool.query(
+      `INSERT INTO order_notes (order_id, note, is_customer_note, from_customer, created_by)
+       VALUES ($1, $2, TRUE, TRUE, $3) RETURNING id, order_id, note, from_customer, created_at`,
+      [orderId, clean.text, `Cliente: ${c.firstName || c.email || `usuario ${req.user.user_id}`}`.slice(0, 255)]);
+
+    const num = formatOrderNumber(order.id, order.created_at);
+    // «Consulta de» en el asunto: la regla Sieve de info@ lo deja en la carpeta Clientes.
+    sendTemplatedEmail('internal', 'info@escapesymas.com', {
+      subject: `[PEDIDO] Consulta de ${c.firstName || 'un cliente'} sobre el pedido #${num}`,
+      title: 'El cliente ha respondido en su pedido',
+      facts: [
+        ['Pedido', `#${num} (id ${order.id})`],
+        ['Cliente', `${c.firstName}${c.email ? ` <${c.email}>` : ''}`],
+        ['Para contestar', 'Panel › Pedidos › este pedido › Notas del Pedido, marcando «Enviar al cliente»'],
+      ],
+      message: clean.text,
+    }, { fromName: 'Mensajes de pedidos' }).catch((e) => console.error('[ORDER MESSAGE EMAIL]', e.message));
+
+    import('./pushService.js').then(({ notifyOrderMessage }) => notifyOrderMessage({
+      orderId: order.id, customerName: c.firstName, text: clean.text,
+    })).catch(() => {});
+
+    const messages = [...thread, ins.rows[0]];
+    return res.json({ success: true, messages: messages.map(orderMessageView), canMessage: true });
+  } catch (err: any) {
+    console.error('[ORDER MESSAGE ERROR]', err.message);
+    return res.status(500).json({ error: 'No hemos podido enviar tu mensaje. Inténtalo de nuevo.' });
   }
 });
 

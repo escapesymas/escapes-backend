@@ -33,6 +33,7 @@ export const NOTIFICATION_CATEGORIES = [
   { key: 'new_order', label: 'Pedidos pagados', description: 'Cada pedido cobrado, con importe y productos', urgent: true },
   { key: 'payment_failed', label: 'Pagos con problemas', description: 'Pagos rechazados o con importe distinto al del pedido', urgent: true },
   { key: 'refund', label: 'Reembolsos', description: 'Solicitudes de los clientes y reembolsos realizados', urgent: true },
+  { key: 'order_message', label: 'Mensajes de pedidos', description: 'Respuestas de los clientes a las notas de su pedido, desde su cuenta', urgent: true },
   { key: 'dropshipping_status', label: 'Envíos con Bihr', description: 'Pedidos enviados a Bihr, enviados por Bihr e incidencias', urgent: false },
   { key: 'chat', label: 'Chat con clientes', description: 'Clientes que piden hablar con un asesor y sus mensajes', urgent: true },
   { key: 'contact', label: 'Mensajes de contacto', description: 'Consultas desde el formulario de la web', urgent: true },
@@ -417,6 +418,18 @@ export async function notifyRefundRequest(info: { orderId: number; amount: numbe
     url: adminUrl('orders', { order: info.orderId }),
     category: 'refund',
     tag: `order-${info.orderId}-refund`,
+    data: { orderId: info.orderId },
+  });
+}
+
+export async function notifyOrderMessage(info: { orderId: number; customerName?: string; text: string }) {
+  const text = info.text.replace(/\s+/g, ' ').trim();
+  await sendNotificationToAll({
+    title: `💬 ${info.customerName || 'El cliente'} responde · pedido #${info.orderId}`,
+    body: text.length > 140 ? `${text.slice(0, 139)}…` : text,
+    url: adminUrl('orders', { order: info.orderId }),
+    category: 'order_message',
+    tag: `order-${info.orderId}-message`,
     data: { orderId: info.orderId },
   });
 }

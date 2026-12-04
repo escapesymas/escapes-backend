@@ -416,22 +416,32 @@ export interface OrderNoteData {
   orderDate?: Date | string | null;
   customerName?: string;
   note: string;
+  /** El pedido es de una cuenta: el cliente lo ve y contesta en «Mis pedidos». */
+  inAccount?: boolean;
 }
 
 export function orderNote(d: OrderNoteData): RenderedEmail {
   const num = formatOrderNumber(d.orderId, d.orderDate);
   const subject = `Actualización de tu pedido #${num} · ${BRAND}`;
+  // Enlace directo al pedido en la cuenta: el perfil lo abre con ?pedido=<id>.
+  const orderUrl = `${BRAND_URL}/perfil?pedido=${encodeURIComponent(String(d.orderId))}`;
+  const howToReply = d.inAccount
+    ? 'Para contestarnos, entra en tu pedido desde tu cuenta: allí tienes este mensaje y puedes respondernos.'
+    : 'Si tienes cualquier duda, responde a este correo.';
   const text = `Hola${d.customerName ? ` ${d.customerName}` : ''},
 
 Hay una actualización sobre tu pedido #${num}:
 
-${d.note}${signature}`;
+${d.note}
+
+${howToReply}${d.inAccount ? `\n${orderUrl}` : ''}${signature}`;
   const html = shell(`
     ${heading('Novedades de tu pedido')}
     ${greeting(d.customerName)}
     ${p(`Hay una actualización sobre tu pedido <strong style="color:${C.text}">#${escapeHtml(num)}</strong>:`)}
     ${panel(escapeHtml(d.note).replace(/\n/g, '<br>'), true)}
-    ${button(`${BRAND_URL}/perfil`, 'Ver mi pedido')}
+    ${p(howToReply)}
+    ${d.inAccount ? button(orderUrl, 'Ver y responder') : ''}
   `, d.note.slice(0, 90));
   return { subject, text, html };
 }
