@@ -13,7 +13,7 @@
  * Plantillas:
  *   - verify-email          confirmación de email al registrarse
  *   - confirm-email-change  confirmación del email nuevo al cambiarlo en «Mi perfil»
- *   - order-confirmation    pedido pagado (con líneas y factura adjunta)
+ *   - order-confirmation    pedido pagado (con líneas; nombra la factura solo si va adjunta, ver lib/customer-invoices.ts)
  *   - order-shipped         pedido enviado con seguimiento
  *   - order-cancelled       pedido cancelado
  *   - order-note            nota del equipo sobre un pedido

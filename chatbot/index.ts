@@ -55,7 +55,7 @@ export async function storePolicies(): Promise<string> {
 - Los pedidos se preparan en 24-72 horas hábiles tras el pago. Entrega estimada: 5-10 días laborables en España y 6-12 en el resto de la UE (orientativa). No prometas plazos más cortos.
 - Pago seguro con Stripe: tarjeta (Visa, Mastercard, American Express), Bizum y Klarna (a plazos). Los métodos disponibles son los que aparecen al pagar.
 - Canarias, Ceuta y Melilla: sin IVA español (pueden aplicar impuestos locales al recibirlo).
-- Factura: se genera con cada pedido y llega por email con la confirmación. Al pagar hay un campo «NIF / CIF (Factura)» y se puede poner una dirección de facturación distinta de la de envío (para empresas, talleres y autónomos).
+- Factura: de momento NO se envía automáticamente con el pedido ni se descarga desde la cuenta. Quien la necesite puede pedirla en info@escapesymas.com con el número de pedido. Al pagar hay un campo «NIF / CIF (Factura)» y se puede poner una dirección de facturación distinta de la de envío (para empresas, talleres y autónomos).
 - Venta solo online con envío a domicilio: en la web no hay recogida en tienda.
 - Si un producto no estuviera disponible después de confirmar el pedido: se avisa en un máximo de 48 horas hábiles y se ofrece un producto alternativo o el reembolso íntegro.
 - Devoluciones: 14 días naturales desde la recepción, producto sin usar ni montar y en su embalaje original. El envío de la devolución lo paga el cliente salvo defecto o error nuestro. No se admiten líquidos/lubricantes desprecintados, interiores de casco ni recambios eléctricos desprecintados. Reembolso en 14 días por el mismo método de pago.

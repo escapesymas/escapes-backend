@@ -6,6 +6,7 @@ import fs from 'fs';
 import path from 'path';
 import PDFDocument from 'pdfkit';
 import { parseIntSafe, authenticateRequest } from '../utils.js';
+import { customerInvoicesEnabled } from '../lib/customer-invoices.js';
 
 export const ordersRouter = Router();
 
@@ -243,6 +244,10 @@ ordersRouter.get('/orders/download-invoice', async (req: any, res: any) => {
     const isAdmin = auth.role === 'admin';
     if (!isOwner && !isAdmin) {
       return res.status(403).json({ error: 'No autorizado para ver esta factura' });
+    }
+    // Aún no se entregan facturas a los clientes (lib/customer-invoices.ts): el PDF lleva datos fiscales de relleno.
+    if (!isAdmin && !customerInvoicesEnabled()) {
+      return res.status(404).json({ error: 'La factura no está disponible todavía. Si la necesitas, escríbenos a info@escapesymas.com.' });
     }
 
     const invRow = await db.execute(sql`SELECT * FROM invoices WHERE order_id = ${parsedId}`);

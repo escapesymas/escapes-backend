@@ -22,6 +22,7 @@ import { sendTemplatedEmail, sendEmail } from './email.js';
 import { orderEmailItems } from './order-emails.js';
 import { cacheBust } from './cache.js';
 import { isStaging } from './app-env.js';
+import { customerInvoicesEnabled } from './customer-invoices.js';
 import fs from 'fs';
 
 // Initialize Stripe clients
@@ -305,11 +306,16 @@ async function handlePaymentSuccess(evt: Stripe.Event): Promise<void> {
   // Send confirmation email
   if (customerEmail) {
     try {
+      // Facturas al cliente apagadas hasta tener los datos fiscales (lib/customer-invoices.ts). Y el correo solo nombra
+      // la factura si de verdad va adjunta: `getOrCreateInvoice` la crea sin PDF y antes prometía «adjunta» igualmente.
+      const invoicePdf: string | null = customerInvoicesEnabled() && invoiceRecord?.pdf_path && fs.existsSync(invoiceRecord.pdf_path)
+        ? invoiceRecord.pdf_path
+        : null;
       const attachments: any[] = [];
-      if (invoiceRecord && invoiceRecord.pdf_path && fs.existsSync(invoiceRecord.pdf_path)) {
+      if (invoicePdf) {
         attachments.push({
           filename: `${invoiceRecord.invoice_number}.pdf`,
-          path: invoiceRecord.pdf_path,
+          path: invoicePdf,
           contentType: 'application/pdf',
         });
       }
@@ -325,7 +331,7 @@ async function handlePaymentSuccess(evt: Stripe.Event): Promise<void> {
           subtotal: existingOrder.subtotal,
           discount: existingOrder.discount_amount,
           shipping: existingOrder.shipping_cost,
-          invoiceNumber: invoiceRecord?.invoice_number,
+          invoiceNumber: invoicePdf ? invoiceRecord.invoice_number : undefined,
           items: await orderEmailItems(orderId).catch(() => []),
         },
         { attachments, eventId: evt.id }
