@@ -924,6 +924,8 @@ const EVENT_INFO: [name: string, label: string, important: boolean][] = [
   ['payment_cancel', 'Cerró la ventana de pago', true],
   ['checkout_error', 'Error en el formulario de pago', false],
   ['checkout_back', 'Volvió al carrito desde el pago', false],
+  // Pago a plazos (5/12/2026): interés por el mensaje de Klarna.
+  ['klarna_strip_click', 'Clic en «paga en 3 plazos»', false],
   ['moto_alert_done', 'Aviso de moto activado', true],
   ['moto_alert_start', 'Pulsó «Avísame» de una moto', false],
   ['contact_submit', 'Mensaje de contacto enviado', true],
