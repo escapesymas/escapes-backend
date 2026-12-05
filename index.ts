@@ -387,7 +387,18 @@ const db = sharedDb;
     // Vista de modelos compatibles (lib/compat.ts). Solo tarda la primera vez.
     ensureCompatModels().catch(e => console.error('[COMPAT MODELS INIT ERROR]:', e));
   } catch (err) {
-    console.error('❌ Failed to align database schema:', err);
+    // Al arrancar en un despliegue nuevo, la red de Docker todavía puede no
+    // tener ruta hacia la base de datos (salía un ENETUNREACH y la puerta de
+    // calidad lo tomaba por un fallo grave). Se reintenta unos segundos.
+    console.warn('⚠️  La base de datos aún no responde; se reintenta en 5 s…');
+    await new Promise(r => setTimeout(r, 5000));
+    try {
+      await pool.query('SELECT 1');
+      console.log('✅ Base de datos accesible en el reintento; el esquema ya lo alinean las migraciones.');
+    } catch (err2) {
+      console.error('❌ Failed to align database schema:', err);
+      console.error('❌ Tampoco se pudo conectar en el reintento:', err2);
+    }
   }
 })();
 
