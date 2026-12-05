@@ -93,6 +93,14 @@ done
 docker exec escapes-staging-backend node -e "fetch('https://api.mybihr.com/').then(()=>process.exit(1),()=>process.exit(0))" && ok "el backend no puede salir a Internet" || bad "el backend SÍ salió a Internet"
 for i in $(seq 1 40); do [[ "$(docker inspect -f '{{.State.Health.Status}}' escapes-staging-backend)" == healthy ]] && break; sleep 3; done
 [[ "$(docker inspect -f '{{.State.Health.Status}}' escapes-staging-backend)" == healthy ]] && ok "el backend está sano" || bad "el backend no está sano (docker logs escapes-staging-backend)"
-docker logs escapes-staging-backend 2>&1 | grep -q "Modo pruebas activo" && ok "el backend arrancó en modo pruebas" || bad "el backend no dice «Modo pruebas activo»"
+# El aviso del modo pruebas lo escribe el guard al importar index.ts, pero puede ir con retraso respecto al
+# healthcheck: se espera a que aparezca (hasta 60 s) en vez de mirar el log una sola vez y fallar por carrera.
+# Con «grep -q» además se cerraba el pipe antes de tiempo y «set -o pipefail» lo contaba como fallo.
+MODO=0
+for i in $(seq 1 30); do
+  if docker logs escapes-staging-backend 2>&1 | grep -F "Modo pruebas activo" > /dev/null 2>&1; then MODO=1; break; fi
+  sleep 2
+done
+[[ "$MODO" == 1 ]] && ok "el backend arrancó en modo pruebas" || bad "el backend no dice «Modo pruebas activo»"
 echo "· URLs: https://pruebas.escapesymas.com  https://admin.pruebas.escapesymas.com  (usuario y contraseña en $CRED)"
 [[ "$FAIL" == 0 ]] && echo "RESULTADO: todo OK" || { echo "RESULTADO: REVISAR"; exit 1; }

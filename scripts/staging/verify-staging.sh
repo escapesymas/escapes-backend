@@ -24,7 +24,7 @@ echo "· no indexable"
 body -u "pruebas:$WEB_PW" "$TIENDA/robots.txt" | grep -q "Disallow: /" && ok "robots.txt de la tienda prohíbe todo" || bad "robots.txt de la tienda no prohíbe todo"
 curl -sI -u "pruebas:$WEB_PW" "$TIENDA/" | grep -qi "x-robots-tag: noindex" && ok "la tienda manda X-Robots-Tag noindex" || bad "la tienda no manda noindex"
 curl -sI -u "pruebas:$WEB_PW" "$PANEL/" | grep -qi "x-robots-tag: noindex" && ok "el panel manda X-Robots-Tag noindex" || bad "el panel no manda noindex"
-body -u "pruebas:$WEB_PW" "$TIENDA/" | grep -qi "Entorno de pruebas" && ok "la tienda muestra la etiqueta «Entorno de pruebas»" || bad "la tienda no muestra la etiqueta"
+body -u "pruebas:$WEB_PW" "$TIENDA/" | grep -ci "Entorno de pruebas" > /dev/null && ok "la tienda muestra la etiqueta «Entorno de pruebas»" || bad "la tienda no muestra la etiqueta"
 
 echo "· funciona (datos copiados, sin clientes)"
 N="$(body -u "pruebas:$WEB_PW" "$TIENDA/api/catalog/products?limit=1" | tr -d '\n' | grep -o '"id"' | wc -l)"
