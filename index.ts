@@ -5793,6 +5793,7 @@ app.post('/api/orders/create', async (req: any, res: any) => {
         await db.execute(sql`
           UPDATE cart_abandoned_emails
           SET recovered_at = NOW(),
+              purchased_at = NOW(),
               last_activity_at = NOW()
           WHERE user_email = ${userEmail} AND recovered_at IS NULL
         `);
@@ -6459,12 +6460,18 @@ app.post('/api/cart', async (req: any, res: any) => {
     // aceptaban userId/userEmail del body y además se hacía un UPDATE sobre
     // users con esos datos, lo que permitía cambiar el email de cualquier
     // cuenta sin autenticarse.
-    const { sessionToken, items } = req.body;
+    const { sessionToken, items, guestEmail } = req.body;
     if (!sessionToken) return res.status(400).json({ error: 'Falta sessionToken' });
     const itemsStr = JSON.stringify(items || []);
 
     const safeUserId: number | null = req.user?.user_id ?? null;
     const userEmail: string | undefined = req.user?.email;
+    // Un visitante sin cuenta puede escribir su correo en el carrito para que le
+    // avisemos si lo deja apartado. Ese correo NO es identidad: solo se usa para
+    // el aviso de carrito abandonado; nunca toca la tabla de usuarios ni da
+    // acceso a nada. Si hay sesión iniciada, manda el del JWT.
+    const correoAviso: string | undefined =
+      userEmail || (typeof guestEmail === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(guestEmail.trim()) ? guestEmail.trim() : undefined);
 
     const hasItems = Array.isArray(items) && items.length > 0;
 
@@ -6498,7 +6505,7 @@ app.post('/api/cart', async (req: any, res: any) => {
     }
 
     try {
-      const safeEmail = (userEmail && userEmail !== 'undefined' && userEmail.includes('@')) ? userEmail : null;
+      const safeEmail = (correoAviso && correoAviso !== 'undefined' && correoAviso.includes('@')) ? correoAviso : null;
       const safeItems = Array.isArray(items) ? items.filter((it: any) => it && (it.id || it.product_id)) : [];
       if (safeEmail && safeItems.length > 0) {
         // La tienda manda los precios del carrito en euros (1127.3 = 1.127,30 €). Antes se adivinaba la unidad

@@ -37,7 +37,7 @@ export const SECTIONS: Section[] = [
   { title: 'Resumen ejecutivo', brief: 'Lo más importante del periodo en 3 o 4 frases: qué ha pasado, si va mejor o peor que en el periodo de comparación y qué destaca.', words: '60 a 90' },
   { title: 'Ventas y márgenes', brief: 'Ventas, pedidos, ticket medio, margen, cupones, reembolsos y productos más vendidos.', words: '60 a 100' },
   { title: 'Visitas y origen del tráfico', brief: 'Visitantes, páginas vistas, rebote, de dónde vienen, dispositivos, páginas más vistas, búsquedas (también las que no dan resultados) y errores 404.', words: '70 a 110' },
-  { title: 'Embudo y carritos', brief: 'Cómo pasan los visitantes de ver una ficha a pagar, los carritos activos y su valor, los abandonados y los recuperados.', words: '70 a 110' },
+  { title: 'Embudo y carritos', brief: 'Cómo pasan los visitantes de ver una ficha a pagar, los carritos activos y su valor, los abandonados, los que volvieron y los que compraron.', words: '70 a 110' },
   { title: 'Atención al cliente', brief: 'Conversaciones con el asistente IA y con asesores, esperas, propuestas de pedido, reseñas y reembolsos.', words: '40 a 70' },
   { title: 'Alertas', brief: 'Solo lo que preocupa de verdad, en una lista con guiones. Si no hay nada, escribe exactamente «Sin alertas relevantes.»', words: '30 a 80' },
   { title: 'Recomendaciones', brief: 'Entre 3 y 5 recomendaciones numeradas, la más importante primero. Cada una concreta, accionable y con el motivo basado en los datos.', words: '90 a 140' },

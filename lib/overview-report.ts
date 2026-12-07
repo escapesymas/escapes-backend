@@ -150,7 +150,7 @@ async function peopleAgg(from: string, to: string): Promise<PeopleAgg> {
   };
 }
 
-interface AbandonAgg { detected: number; valueCents: number; emailed: number; recovered: number; recoveredCents: number }
+interface AbandonAgg { detected: number; valueCents: number; emailed: number; recovered: number; recoveredCents: number; purchased: number; purchasedCents: number }
 
 /** Carritos abandonados que ha detectado el sistema de recordatorios, y los que han vuelto a comprar. */
 async function abandonAgg(from: string, to: string): Promise<AbandonAgg> {
@@ -159,11 +159,21 @@ async function abandonAgg(from: string, to: string): Promise<AbandonAgg> {
             COALESCE(SUM(cart_total_cents) FILTER (WHERE first_added_at >= $1::timestamptz AND first_added_at < $2::timestamptz), 0) AS value,
             COUNT(*) FILTER (WHERE first_added_at >= $1::timestamptz AND first_added_at < $2::timestamptz AND emails_sent > 0) AS emailed,
             COUNT(*) FILTER (WHERE recovered_at >= $1::timestamptz AND recovered_at < $2::timestamptz) AS recovered,
-            COALESCE(SUM(cart_total_cents) FILTER (WHERE recovered_at >= $1::timestamptz AND recovered_at < $2::timestamptz), 0) AS recovered_value
+            COALESCE(SUM(cart_total_cents) FILTER (WHERE recovered_at >= $1::timestamptz AND recovered_at < $2::timestamptz), 0) AS recovered_value,
+            COUNT(*) FILTER (WHERE purchased_at >= $1::timestamptz AND purchased_at < $2::timestamptz) AS purchased,
+            COALESCE(SUM(cart_total_cents) FILTER (WHERE purchased_at >= $1::timestamptz AND purchased_at < $2::timestamptz), 0) AS purchased_value
        FROM cart_abandoned_emails`,
     [from, to]);
   const r = rows[0] || {};
-  return { detected: n(r.detected), valueCents: n(r.value), emailed: n(r.emailed), recovered: n(r.recovered), recoveredCents: n(r.recovered_value) };
+  return {
+    detected: n(r.detected),
+    valueCents: n(r.value),
+    emailed: n(r.emailed),
+    recovered: n(r.recovered),
+    recoveredCents: n(r.recovered_value),
+    purchased: n(r.purchased),
+    purchasedCents: n(r.purchased_value),
+  };
 }
 
 /** Carritos que hay ahora mismo en la tienda (foto del momento). */
@@ -266,11 +276,13 @@ export function buildKpis(d: OverviewData): Kpi[] {
     k('carts_active', 'carritos', 'Carritos activos ahora', d.cartsNow.active.count, null, 'int', null, 'Foto del momento (no depende del periodo).'),
     k('carts_active_value', 'carritos', 'Valor en carritos activos', d.cartsNow.active.value, null, 'eur', null, 'Foto del momento.'),
     k('carts_stale', 'carritos', 'Carritos sin tocar desde hace más de 24 h', d.cartsNow.active.stale, null, 'int', null, 'Foto del momento: los que más riesgo tienen de perderse.'),
-    k('abandoned_detected', 'carritos', 'Carritos abandonados detectados', a.detected, ap.detected, 'int', 'down', 'Clientes con cuenta que dejaron productos en el carrito.'),
+    k('abandoned_detected', 'carritos', 'Carritos abandonados detectados', a.detected, ap.detected, 'int', 'down', 'Clientes, con o sin cuenta, que dejaron productos en el carrito.'),
     k('abandoned_value', 'carritos', 'Valor de los carritos abandonados', eur(a.valueCents), eur(ap.valueCents), 'eur', 'down'),
     k('abandoned_emailed', 'carritos', 'Carritos con recordatorio enviado', a.emailed, ap.emailed, 'int', null),
-    k('abandoned_recovered', 'carritos', 'Carritos recuperados', a.recovered, ap.recovered, 'int', 'up'),
-    k('abandoned_recovered_value', 'carritos', 'Valor recuperado', eur(a.recoveredCents), eur(ap.recoveredCents), 'eur', 'up'),
+    k('abandoned_recovered', 'carritos', 'Carritos recuperados (volvieron al carrito)', a.recovered, ap.recovered, 'int', 'up', 'Pulsaron el enlace del correo de aviso o volvieron a la tienda.'),
+    k('abandoned_recovered_value', 'carritos', 'Valor de los carritos recuperados', eur(a.recoveredCents), eur(ap.recoveredCents), 'eur', 'up'),
+    k('abandoned_purchased', 'carritos', 'Carritos abandonados que compraron', a.purchased, ap.purchased, 'int', 'up', 'Los que volvieron y compraron: el número que de verdad mide la venta.'),
+    k('abandoned_purchased_value', 'carritos', 'Valor de los carritos que compraron', eur(a.purchasedCents), eur(ap.purchasedCents), 'eur', 'up'),
   );
 
   const p = d.peopleCur, pp = d.peoplePrev;

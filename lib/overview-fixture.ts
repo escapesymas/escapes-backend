@@ -19,8 +19,8 @@ export function makeData(over: Partial<OverviewData> = {}): OverviewData {
   return {
     salesCur: sales(), salesPrev: sales({ orders: 2, revenueCents: 20_000, taxCents: 3_471, units: 3, costCents: 9_000, buyers: 2, couponOrders: 0 }),
     peopleCur: people(), peoplePrev: people({ newCustomers: 2, aiChats: 10 }),
-    abandonCur: { detected: 6, valueCents: 90_000, emailed: 4, recovered: 2, recoveredCents: 30_000 },
-    abandonPrev: { detected: 3, valueCents: 40_000, emailed: 3, recovered: 1, recoveredCents: 10_000 },
+    abandonCur: { detected: 6, valueCents: 90_000, emailed: 4, recovered: 2, recoveredCents: 30_000, purchased: 1, purchasedCents: 15_000 },
+    abandonPrev: { detected: 3, valueCents: 40_000, emailed: 3, recovered: 1, recoveredCents: 10_000, purchased: 0, purchasedCents: 0 },
     visitsCur: visits(), visitsPrev: visits({ visitors: 800, pageviews: 1900, bounces: 560, addToCart: 20, checkout: 5, cartValue: 1_800 }),
     googleCur: 700, googlePrev: 400, customersTotal: 80,
     products: { published: 100_000, inStock: 70_000 },
