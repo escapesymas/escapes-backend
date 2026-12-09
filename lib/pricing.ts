@@ -78,15 +78,19 @@ export interface RepriceStats {
  */
 export async function repriceProducts(opts: { dryRun?: boolean } = {}): Promise<RepriceStats> {
   const rules = await loadPricingRules();
+  const multRes = await pool.query(`SELECT value FROM catalog_meta WHERE key = 'price_multiplier'`).catch(() => ({ rows: [] as any[] }));
+  const parsedMult = Number(multRes.rows[0]?.value);
+  const multiplier = Number.isFinite(parsedMult) && parsedMult > 0 ? parsedMult : 1;
   const res = await pool.query(`
-    SELECT id, sku, name, brand, category_id, pvp, cost, price, sale_price, price_dto1, promo_price
+    SELECT id, sku, supplier_name, name, brand, category_id, pvp, cost, price, sale_price, price_dto1, promo_price
     FROM products
     WHERE status IN ('published', 'draft') AND NOT price_manual AND pvp > 0 AND cost > 0`);
   const ids: number[] = []; const pvps: number[] = []; const dto1s: number[] = []; const sales: (number | null)[] = [];
   let sumOld = 0, sumNew = 0, sumMargin = 0, down = 0, up = 0, belowPvp = 0, abovePvp = 0;
   const sample: RepriceStats['sample'] = [];
   for (const p of res.rows as any[]) {
-    const pvp = Number(p.pvp);
+    const isAndreani = String(p.supplier_name || '') === 'Andreani MHS' || String(p.sku || '').startsWith('AND-');
+    const pvp = Math.round(Number(p.pvp) * multiplier);
     const dto1 = priceFor(pvp, Number(p.cost), ruleFor(rules, p));
     // Lo que paga hoy y lo que pagará: el precio de oferta si es menor que el PVP.
     const eff = (promo: number, sale: number, price: number) => promo > 0 ? promo : sale > 0 && sale < price ? sale : price;
@@ -95,7 +99,8 @@ export async function repriceProducts(opts: { dryRun?: boolean } = {}): Promise<
     // PVP cubre el margen mínimo (marcas sin margen de distribuidor), se vende al
     // precio mínimo con margen, sin descuento: venderlo a PVP sería perder dinero.
     // Un ahorro de menos del 1 % no se anuncia: se vende a PVP sin tachado.
-    const sale = dto1 < pvp * 0.99 ? dto1 : null;
+    // En Andreani nunca se muestra precio tachado por encima de su PVP real.
+    const sale = !isAndreani && dto1 < pvp * 0.99 ? dto1 : null;
     const listPrice = sale ? pvp : Math.max(pvp, dto1);
     // La promoción activa (promo_price) se mantiene; applyPromotions la revisa después.
     const newEff = eff(Number(p.promo_price), sale || 0, listPrice);

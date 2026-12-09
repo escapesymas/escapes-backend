@@ -56,6 +56,17 @@ type Row = { id: number; part_number: string; stock: number | string | null; res
 
 const norm = (p: string) => String(p).trim().toLowerCase();
 
+/** Referencias excluidas temporalmente de la sincronización de stock (en vivo y diaria): part_number -> fecha límite ISO. */
+const STOCK_SYNC_EXCLUSIONS: Record<string, string> = {
+  '9004857': '2026-12-16T23:59:59Z',
+};
+
+export function isBihrStockExcluded(partNumber: string | null | undefined, now = Date.now()): boolean {
+  if (!partNumber) return false;
+  const until = STOCK_SYNC_EXCLUSIONS[norm(partNumber)];
+  return !!until && now <= Date.parse(until);
+}
+
 /** «2026-12-21T00:00:00.0000000» → «2026-12-21»; cualquier otra cosa → null. */
 export function parseForecast(f: unknown): string | null {
   const m = /^(\d{4}-\d{2}-\d{2})/.exec(String(f ?? ''));
@@ -78,12 +89,13 @@ export async function refreshLiveBihrStock(ids: number[], opts: LiveStockOptions
       const redis = await getRedisClient();
       if (!redis) return;
 
-      const { rows } = await pool.query<Row>(
+      const { rows: rawRows } = await pool.query<Row>(
         `SELECT id, part_number, stock, restock_date::text AS restock_date FROM products
           WHERE id = ANY($1) AND status = 'published'
             AND COALESCE(part_number, '') <> ''
             AND COALESCE(supplier_name, '') <> 'Andreani MHS' AND sku NOT LIKE 'AND-%'`,
         [wanted]);
+      const rows = rawRows.filter((r) => !isBihrStockExcluded(r.part_number));
       if (!rows.length) return;
 
       const cached = await redis.mGet(rows.map((r) => KEY + norm(r.part_number)));

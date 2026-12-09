@@ -19,7 +19,7 @@ import { promisify } from 'util';
 import { pool } from '../db.js';
 import { getBihrToken } from '../bihrService.js';
 import { cacheBust } from './cache.js';
-import { parseForecast } from './bihr-live-stock.js';
+import { isBihrStockExcluded, parseForecast } from './bihr-live-stock.js';
 
 const run = promisify(execFile);
 const BIHR_API_BASE = process.env.BIHR_API_BASE || 'https://api.bihr.net';
@@ -227,9 +227,10 @@ export async function syncStockFromCatalog(details: Map<string, StockInfo>): Pro
   try {
     const flag = await pool.query(`SELECT value FROM catalog_meta WHERE key = 'bihr_stock'`);
     const apply = flag.rows[0]?.value === 'on';
-    const { rows } = await pool.query<StockRow>(
+    const { rows: rawRows } = await pool.query<StockRow>(
       `SELECT id, sku, part_number, stock, restock_date::text AS restock_date FROM products
         WHERE status IN ('published', $1) AND COALESCE(supplier_name, '') <> 'Andreani MHS' AND sku NOT LIKE 'AND-%'`, [DISCONTINUED_STATUS]);
+    const rows = rawRows.filter((r) => !isBihrStockExcluded(r.part_number) && !isBihrStockExcluded(r.sku));
     const plan = planStockSync(rows, details);
     if (apply && plan.ids.length) {
       await applyStockPlan(plan);
