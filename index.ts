@@ -4415,7 +4415,9 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
             updatedAt: cart.updated_at
           });
         }
-        return res.json(result);
+        const { enrichCartsWithMargin } = await import('./lib/cart-margin.js');
+        const enriched = await enrichCartsWithMargin(result);
+        return res.json(enriched);
       }
 
       case 'delete-cart': {
