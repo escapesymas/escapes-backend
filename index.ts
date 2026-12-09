@@ -698,7 +698,7 @@ app.use('/uploads', express.static(uploadDir, {
 const RATE_LIMIT_MAX = 100;
 const RATE_LIMIT_WINDOW_MS = 60000;
 
-const rateLimitSkipPaths = ['/uploads', '/api/catalog', '/api/image-proxy'];
+const rateLimitSkipPaths = ['/uploads', '/api/catalog', '/api/image-proxy', '/api/admin'];
 
 app.use((req: any, res: any, next: any) => {
   const path = req.path || req.url || '';
@@ -2232,7 +2232,7 @@ function getCatalog() {
 const adminLimiter = rateLimit({
   keyGenerator: clientKey,
   windowMs: 15 * 60 * 1000,
-  max: 600,
+  max: 6000,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Demasiadas acciones administrativas. Inténtalo más tarde.' }
