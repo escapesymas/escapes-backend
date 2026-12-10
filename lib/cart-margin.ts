@@ -60,22 +60,32 @@ export async function enrichCartsWithMargin<T extends { items: CartMarginItem[] 
     }
   }
 
-  const costById = new Map<number, number>();
-  const costBySku = new Map<string, number>();
+  type ProdInfo = { cost: number | null; currentPriceCents: number | null };
+  const infoById = new Map<number, ProdInfo>();
+  const infoBySku = new Map<string, ProdInfo>();
 
   if (idSet.size > 0 || skuSet.size > 0) {
-    const { rows } = await pool.query<{ id: number; sku: string | null; cost: number | null }>(
-      `SELECT id, sku, cost FROM products
-        WHERE (id = ANY($1::int[]) OR LOWER(sku) = ANY($2::text[]))
-          AND cost IS NOT NULL AND cost > 0`,
+    const { rows } = await pool.query<{
+      id: number;
+      sku: string | null;
+      cost: number | null;
+      price: number | null;
+      sale_price: number | null;
+      promo_price: number | null;
+    }>(
+      `SELECT id, sku, cost, price, sale_price, promo_price FROM products
+        WHERE id = ANY($1::int[]) OR LOWER(sku) = ANY($2::text[])`,
       [[...idSet], [...skuSet]],
     );
     for (const r of rows) {
-      const cost = Number(r.cost);
-      if (cost > 0) {
-        costById.set(r.id, cost);
-        if (r.sku) costBySku.set(r.sku.trim().toLowerCase(), cost);
-      }
+      const cost = Number(r.cost) > 0 ? Number(r.cost) : null;
+      const p = Number(r.price) || 0;
+      const sp = Number(r.sale_price) || 0;
+      const pp = Number(r.promo_price) || 0;
+      const eff = pp > 0 ? pp : (sp > 0 && sp < p ? sp : p);
+      const info: ProdInfo = { cost, currentPriceCents: eff > 0 ? eff : null };
+      infoById.set(r.id, info);
+      if (r.sku) infoBySku.set(r.sku.trim().toLowerCase(), info);
     }
   }
 
@@ -86,21 +96,26 @@ export async function enrichCartsWithMargin<T extends { items: CartMarginItem[] 
 
     const enrichedItems = (cart.items || []).map((item) => {
       const qty = Math.max(1, Number(item.quantity) || 1);
-      const unitPrice = itemUnitPriceCents(item);
-      subtotalCents += unitPrice * qty;
-
       const pid = Number(item.product_id ?? item.id);
       const skuKey = item.sku ? String(item.sku).trim().toLowerCase() : '';
-      const unitCost = (Number.isInteger(pid) ? costById.get(pid) : undefined)
-        ?? (skuKey ? costBySku.get(skuKey) : undefined)
-        ?? null;
+      const prod = (Number.isInteger(pid) ? infoById.get(pid) : undefined)
+        ?? (skuKey ? infoBySku.get(skuKey) : undefined);
 
+      const unitPrice = prod?.currentPriceCents ?? itemUnitPriceCents(item);
+      subtotalCents += unitPrice * qty;
+
+      const unitCost = prod?.cost ?? null;
       if (unitCost !== null) {
         costCents += unitCost * qty;
       } else {
         missingCostCount += 1;
       }
-      return { ...item, cost_cents: unitCost };
+      return {
+        ...item,
+        price_cents: unitPrice,
+        price: Math.round(unitPrice) / 100,
+        cost_cents: unitCost,
+      };
     });
 
     const qualifiesVolume = subtotalCents >= FREE_SHIPPING_THRESHOLD_CENTS;
@@ -117,6 +132,7 @@ export async function enrichCartsWithMargin<T extends { items: CartMarginItem[] 
 
     return {
       ...cart,
+      total_cents: subtotalCents,
       items: enrichedItems,
       margin: {
         subtotalCents,
