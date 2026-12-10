@@ -14,6 +14,17 @@ export const ORDER_TIERS = [
   { min: 150, discountPercent: 5, freeShipping: false }, // el envío gratis empieza en 200 € (shipping_methods)
 ];
 const DEFAULT_SHIPPING_CENTS = 1999;
+/** Los neumáticos de Bihr viajan como un paquete cada uno: 25 € por unidad si el coste total a Bihr no llega a 1.000 €. */
+const TIRE_SHIPPING_PER_UNIT_CENTS = 2500;
+const BIHR_FREE_TIRE_SHIPPING_COST_CENTS = 100000;
+const TIRE_EXCLUDE_RE = /\b(accesorio|equipamiento|reparaci[oó]n|desmontadora|prensa|calentador|funda|c[aá]mara|bici|bicicleta|patinete|v[aá]lvula|man[oó]metro|kit|spray|espuma)\b/i;
+
+export function isTireProduct(p: { name?: string | null; category_name?: string | null; category_slug?: string | null }): boolean {
+  const cat = `${p.category_name || ''} ${p.category_slug || ''}`.trim();
+  const name = String(p.name || '').trim();
+  if (TIRE_EXCLUDE_RE.test(cat) || TIRE_EXCLUDE_RE.test(name)) return false;
+  return /^neum[aá]ticos?\b/i.test(cat) || /^neum[aá]tico\b/i.test(name);
+}
 
 /**
  * Máximo del descuento extra del carrito en porcentaje (tramo por importe + cupones de porcentaje). Lo que
@@ -103,7 +114,14 @@ export async function quoteOrder(input: QuoteInput, opts: { redeemCoupon?: boole
   // lo trae): un pedido no puede aceptar lo que el proveedor ya no tiene. Si no contesta, vale el stock guardado.
   if (ids.length) await refreshLiveStock(ids, { ttlSec: 60 });
   const rows = ids.length
-    ? (await pool.query('SELECT id, price, sale_price, promo_price, stock, cost FROM products WHERE id = ANY($1)', [ids])).rows
+    ? (await pool.query(
+        `SELECT p.id, p.name, p.sku, p.supplier_name, p.price, p.sale_price, p.promo_price, p.stock, p.cost,
+                c.name AS category_name, c.slug AS category_slug
+         FROM products p
+         LEFT JOIN categories c ON c.id = p.category_id
+         WHERE p.id = ANY($1)`,
+        [ids],
+      )).rows
     : [];
   const byId = new Map(rows.map((r: any) => [r.id, r]));
 
@@ -113,12 +131,24 @@ export async function quoteOrder(input: QuoteInput, opts: { redeemCoupon?: boole
   let promoCents = 0;
   // Cuánto se puede descontar como máximo sin bajar del margen mínimo (céntimos).
   let roomCents = 0;
+  // Envío especial de neumáticos Bihr: 25 € por unidad si el coste total a Bihr < 1.000 €.
+  let bihrCostCents = 0;
+  let tireUnits = 0;
+  let nonTireUnits = 0;
   const items: Quote['items'] = [];
   const stockErrors: Quote['stockErrors'] = [];
   const missing: number[] = [];
   for (const line of input.cart) {
     const row: any = byId.get(line.id);
     if (!row) { missing.push(line.id); continue; }
+    const isAndreani = String(row.supplier_name || '') === 'Andreani MHS' || String(row.sku || '').startsWith('AND-');
+    if (!isAndreani) {
+      bihrCostCents += (Number(row.cost) || 0) * line.quantity;
+      if (isTireProduct(row)) tireUnits += line.quantity;
+      else nonTireUnits += line.quantity;
+    } else {
+      nonTireUnits += line.quantity;
+    }
     // Lo mismo que muestra la web: promoción, si no la oferta (solo si es menor), si no el precio.
     const list = Number(row.price) || 0;
     const sale = Number(row.sale_price) || 0;
@@ -151,6 +181,12 @@ export async function quoteOrder(input: QuoteInput, opts: { redeemCoupon?: boole
   const tier = ORDER_TIERS.find((t) => subtotalEur >= t.min);
   let discountPercent = tier?.discountPercent || 0;
   if (tier?.freeShipping) shippingCents = 0;
+
+  // Cada neumático de Bihr cuenta como un paquete independiente (25 €/ud) salvo si el pedido a Bihr llega a 1.000 € de coste.
+  if (tireUnits > 0 && bihrCostCents < BIHR_FREE_TIRE_SHIPPING_COST_CENTS) {
+    const tireShippingCents = tireUnits * TIRE_SHIPPING_PER_UNIT_CENTS;
+    shippingCents = nonTireUnits === 0 ? tireShippingCents : shippingCents + tireShippingCents;
+  }
 
   // Cupones (tabla coupons). Al presupuestar solo se valida; al crear el pedido
   // se canjea de forma atómica (límite de usos y caducidad).
