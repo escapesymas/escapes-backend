@@ -956,27 +956,6 @@ liveChatRouter.get('/admin/my-commissions', async (req: any, res: any) => {
   }
 });
 
-// GET /api/admin/commission-agents — lo que hay que pagar a cada asesor.
-liveChatRouter.get('/admin/commission-agents', async (req: any, res: any) => {
-  if (!(await requireAdminRole(req, res))) return;
-  try {
-    const { rows } = await pool.query(`${COMMISSION_ROWS_SQL} ORDER BY co.created_at DESC LIMIT 5000`);
-    const byAgent = new Map<number, any>();
-    for (const r of rows.map(decorateCommission)) {
-      if (!r.agent_user_id) continue;
-      const a = byAgent.get(r.agent_user_id) || { agent_user_id: r.agent_user_id, agent_name: r.agent_name, totals: { awaiting: 0, holding: 0, available: 0, paid_out: 0, void: 0 }, availableCount: 0 };
-      a.totals[r.state] += r.amount;
-      if (r.state === 'available' && r.amount > 0) a.availableCount++;
-      byAgent.set(r.agent_user_id, a);
-    }
-    for (const a of byAgent.values()) a.agent_name = await agentNameFor(a.agent_user_id);
-    res.json({ holdDays: COMMISSION_HOLD_DAYS, agents: [...byAgent.values()] });
-  } catch (err: any) {
-    console.error('[LIVE CHAT] commission-agents:', err.message);
-    res.status(500).json({ error: 'No se pudieron cargar los asesores' });
-  }
-});
-
 // POST /api/admin/commission-payouts { agentUserId, method, reference, note } — registra el pago
 // de todas las comisiones disponibles del asesor.
 liveChatRouter.post('/admin/commission-payouts', async (req: any, res: any) => {

@@ -169,10 +169,6 @@ async function exportUserData(userId: number) {
     chat_con_el_asistente: (await rows(sql`
       SELECT messages, created_at, updated_at FROM ai_chat_sessions WHERE user_id = ${userId} ORDER BY id`))
       .map((s) => ({ inicio: s.created_at, ultimo_mensaje: s.updated_at, mensajes: parse(s.messages, []) })),
-    foro: {
-      temas: await rows(sql`SELECT title AS titulo, content AS texto, created_at AS fecha FROM forum_posts WHERE user_id = ${userId} ORDER BY id`),
-      respuestas: await rows(sql`SELECT content AS texto, created_at AS fecha FROM forum_replies WHERE user_id = ${userId} ORDER BY id`),
-    },
     dispositivos_con_notificaciones: Number((await rows(sql`SELECT COUNT(*)::int AS n FROM push_subscriptions WHERE user_id = ${userId}`))[0]?.n || 0),
   };
 }

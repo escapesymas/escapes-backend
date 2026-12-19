@@ -267,9 +267,6 @@ const db = sharedDb;
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS stripe_charge_id VARCHAR(255);
       ALTER TABLE orders ADD COLUMN IF NOT EXISTS last_payment_error TEXT;
 
-      ALTER TABLE forum_posts ADD COLUMN IF NOT EXISTS is_pinned INTEGER DEFAULT 0;
-      ALTER TABLE forum_posts ADD COLUMN IF NOT EXISTS is_closed INTEGER DEFAULT 0;
-
       CREATE TABLE IF NOT EXISTS coupons (
         id SERIAL PRIMARY KEY,
         code VARCHAR(50) NOT NULL UNIQUE,
@@ -406,36 +403,6 @@ const users = pgTable('users', {
   role: varchar('role', { length: 20 }).default('customer'),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
-});
-
-const forumPosts = pgTable('forum_posts', {
-  id: serial('id').primaryKey(),
-  userId: integer('user_id').notNull(),
-  title: text('title').notNull(),
-  content: text('content').notNull(),
-  category: varchar('category', { length: 50 }).default('general'),
-  likes: integer('likes').default(0),
-  viewCount: integer('view_count').default(0),
-  isPinned: integer('is_pinned').default(0),
-  isClosed: integer('is_closed').default(0),
-  createdAt: timestamp('created_at').defaultNow(),
-  updatedAt: timestamp('updated_at').defaultNow(),
-});
-
-const forumReplies = pgTable('forum_replies', {
-  id: serial('id').primaryKey(),
-  postId: integer('post_id').notNull(),
-  userId: integer('user_id').notNull(),
-  content: text('content').notNull(),
-  createdAt: timestamp('created_at').defaultNow(),
-});
-
-const forumLikes = pgTable('forum_likes', {
-  id: serial('id').primaryKey(),
-  userId: integer('user_id').notNull(),
-  contentType: varchar('content_type', { length: 20 }).notNull(),
-  contentId: integer('content_id').notNull(),
-  createdAt: timestamp('created_at').defaultNow(),
 });
 
 const garage = pgTable('garage', {
@@ -2599,10 +2566,7 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
     }
   }
 
-  // Allow moderate-thread for thread owners (checked inside the action handler)
-  if (!isAdmin && action === 'moderate-thread') {
-    // Skip admin check, let the action handler verify ownership
-  } else if (!isAdmin) {
+  if (!isAdmin) {
     return res.status(401).json({ error: 'No autorizado' });
   }
 
@@ -2610,7 +2574,6 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
     switch (action) {
       case 'dashboard-stats': {
         const uR = await db.execute(sql`SELECT count(*) as count FROM users`);
-        const pR = await db.execute(sql`SELECT count(*) as count FROM forum_posts`);
         const oR = await db.execute(sql`SELECT count(*) as count FROM orders`);
         const sR = await db.execute(sql`SELECT COALESCE(SUM(total), 0) as total FROM orders`);
         
@@ -2756,7 +2719,6 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
 
         return res.json({
           users: Number(uR.rows[0]?.count || 0),
-          posts: Number(pR.rows[0]?.count || 0),
           orders: Number(oR.rows[0]?.count || 0),
           sales: Number(sR.rows[0]?.total || 0),
           vps: {
@@ -2813,75 +2775,6 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
            WHERE p.id = $1 AND v.status IN ('published', 'draft')
            ORDER BY v.id LIMIT 300`, [pid]);
         return res.json(fam.rows);
-      }
-
-      case 'get-product-variations': {
-        const { product_id } = req.query;
-        if (!product_id) return res.status(400).json({ error: 'Falta product_id' });
-        
-        const variationsRes = await pool.query('SELECT * FROM product_variations WHERE parent_product_id = $1', [product_id]);
-        const variations = variationsRes.rows;
-        
-        if (variations.length > 0) {
-          const varIds = variations.map(v => v.id);
-          const varTermsRes = await pool.query(`
-            SELECT pva.variation_id, pva.attribute_id, pva.term_id, pa.name as attribute_name, pat.name as term_name
-            FROM product_variation_attributes pva
-            JOIN product_attributes pa ON pva.attribute_id = pa.id
-            JOIN product_attribute_terms pat ON pva.term_id = pat.id
-            WHERE pva.variation_id = ANY($1)
-          `, [varIds]);
-          
-          variations.forEach(v => {
-            v.attributes = varTermsRes.rows.filter(t => t.variation_id === v.id);
-          });
-        }
-        
-        return res.json(variations);
-      }
-
-      case 'save-product-variations': {
-        const { product_id, variations } = req.body;
-        if (!product_id || !Array.isArray(variations)) return res.status(400).json({ error: 'Datos inválidos' });
-        
-        // Empezamos una transacción
-        const client = await pool.connect();
-        try {
-          await client.query('BEGIN');
-          // Por simplicidad, borramos todas las variaciones anteriores y las recreamos (o se podría hacer un UPSERT)
-          await client.query('DELETE FROM product_variations WHERE parent_product_id = $1', [product_id]);
-          
-          for (const v of variations) {
-            const resVar = await client.query(`
-              INSERT INTO product_variations (parent_product_id, sku, price, stock_status, stock_quantity)
-              VALUES ($1, $2, $3, $4, $5) RETURNING id
-            `, [product_id, v.sku || null, v.price || 0, v.stock_status || 'instock', v.stock_quantity || 0]);
-            
-            const newVarId = resVar.rows[0].id;
-            
-            if (v.attributes && Array.isArray(v.attributes)) {
-              for (const attr of v.attributes) {
-                if (attr.attribute_id && attr.term_id) {
-                  await client.query(`
-                    INSERT INTO product_variation_attributes (variation_id, attribute_id, term_id)
-                    VALUES ($1, $2, $3)
-                  `, [newVarId, attr.attribute_id, attr.term_id]);
-                }
-              }
-            }
-          }
-          await client.query('COMMIT');
-          // Bust product + filter cache: variations affect the product detail
-          // page and any filter UI that surfaces variant attributes.
-          await cacheBust('cache:products');
-          await cacheBust('cache:filters');
-          return res.json({ success: true });
-        } catch (e) {
-          await client.query('ROLLBACK');
-          throw e;
-        } finally {
-          client.release();
-        }
       }
 
       case 'products-list': {
@@ -3660,11 +3553,6 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
           if (!(error instanceof RefundError)) console.error('[STRIPE REFUND ERROR]', error.message);
           return res.status(400).json({ error: error.message });
         }
-      }
-
-      case 'refund-requests-pending': {
-        const r = await pool.query(`SELECT order_id FROM refund_requests WHERE status = 'pending' ORDER BY created_at`);
-        return res.json({ count: r.rows.length, orderIds: r.rows.map((x: any) => x.order_id) });
       }
 
       case 'refund-order': {
@@ -4494,20 +4382,6 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
         return res.json({ success: true });
       }
 
-      case 'push-register': {
-        if (req.method !== 'POST') return res.status(405).end();
-        const { pushToken, deviceName } = req.body;
-        if (!pushToken) return res.status(400).json({ error: 'Falta pushToken' });
-
-        await db.execute(sql`
-          INSERT INTO admin_push_tokens (token, device_name, platform, updated_at)
-          VALUES (${pushToken}, ${deviceName || 'iPhone'}, 'ios', CURRENT_TIMESTAMP)
-          ON CONFLICT (token) DO UPDATE SET updated_at = CURRENT_TIMESTAMP, device_name = ${deviceName || 'iPhone'}
-        `);
-
-        return res.json({ success: true, message: 'Token de notificación registrado' });
-      }
-
       case 'send-cart-recovery-email':
       case 'send-abandoned-email': {
         if (req.method !== 'POST') return res.status(405).end();
@@ -4652,19 +4526,6 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
         });
 
         return res.json(rows);
-      }
-
-      case 'update-user-role': {
-        if (req.method !== 'POST') return res.status(405).end();
-        const { userId: targetUserId, role } = req.body;
-        if (!targetUserId || !role) return res.status(400).json({ error: 'Faltan datos' });
-        await logAdminAction(req, 'update-user-role', { targetUserId, role });
-        await db.execute(sql`
-          UPDATE users
-          SET role = ${role}
-          WHERE id = ${parseInt(targetUserId)}
-        `);
-        return res.json({ success: true });
       }
 
       case 'delete-user': {
@@ -4847,48 +4708,6 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
         `);
 
         return res.json({ success: true, billing: currentBilling });
-      }
-
-      case 'moderate-thread': {
-        if (req.method !== 'POST') return res.status(405).end();
-        const { threadId, isPinned, isClosed, deleteThread, userId } = req.body;
-        if (!threadId) return res.status(400).json({ error: 'Falta threadId' });
-        
-        // Allow if admin OR the thread owner
-        if (userId && !isAdmin) {
-          const owner = await db.execute(sql`SELECT user_id FROM forum_posts WHERE id = ${parseInt(threadId)}`);
-          if (owner.rows[0]?.user_id !== parseInt(userId)) {
-            return res.status(403).json({ error: 'No puedes modificar un hilo que no te pertenece' });
-          }
-        }
-        
-        if (deleteThread) {
-          await db.execute(sql`DELETE FROM forum_replies WHERE post_id = ${parseInt(threadId)}`);
-          await db.execute(sql`DELETE FROM forum_likes WHERE content_type = 'post' AND content_id = ${parseInt(threadId)}`);
-          await db.execute(sql`DELETE FROM forum_posts WHERE id = ${parseInt(threadId)}`);
-        } else {
-          const setClauses = [];
-          if (isPinned !== undefined) setClauses.push(sql`is_pinned = ${parseInt(isPinned)}`);
-          if (isClosed !== undefined) setClauses.push(sql`is_closed = ${parseInt(isClosed)}`);
-
-          if (setClauses.length > 0) {
-            const threadIdInt = parseInt(threadId);
-            await db.execute(sql`UPDATE forum_posts SET ${sql.join(setClauses, ', ')} WHERE id = ${threadIdInt}`);
-          }
-        }
-        // Invalidate forum cache
-        swrCache.invalidatePattern('/api/forum');
-        return res.json({ success: true });
-      }
-
-      case 'moderate-reply': {
-        if (req.method !== 'POST') return res.status(405).end();
-        const { replyId } = req.body;
-        if (!replyId) return res.status(400).json({ error: 'Falta replyId' });
-        await db.execute(sql`DELETE FROM forum_replies WHERE id = ${parseInt(replyId)}`);
-        // Invalidate forum cache
-        swrCache.invalidatePattern('/api/forum');
-        return res.json({ success: true });
       }
 
       case 'delete-product': {
@@ -5404,9 +5223,11 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
   }
 });
 
+
 // ================================================================
-// FORUM (Paddock)
+// USER RANK (nativo PostgreSQL)
 // ================================================================
+// Rangos de fidelidad del cliente (el foro antiguo usaba los mismos).
 const RANKS = [
   { level: 1, title: 'Novato', xpRequired: 0, icon: '🏍️' },
   { level: 2, title: 'Aprendiz', xpRequired: 50, icon: '⚡' },
@@ -5415,134 +5236,8 @@ const RANKS = [
   { level: 5, title: 'Profesional', xpRequired: 500, icon: '💨' },
   { level: 6, title: 'Leyenda', xpRequired: 1000, icon: '👑' }
 ];
-const XP = { POST: 15, REPLY: 10, RECV_LIKE: 5, GIVE_LIKE: 1 };
 const calcRank = (xp: number) => { for (let i = RANKS.length - 1; i >= 0; i--) { if (xp >= RANKS[i].xpRequired) return RANKS[i]; } return RANKS[0]; };
 
-app.all('/api/forum', async (req: any, res) => {
-  const { action, category_id, thread_id } = req.query as any;
-
-  // Escrituras: solo con sesión, y el autor es siempre el usuario del JWT
-  // (antes se aceptaban userId/replyUserId/currentUserId del body).
-  if (req.method !== 'GET') {
-    if (!req.user) return res.status(401).json({ error: 'Inicia sesión para participar' });
-    req.body = { ...(req.body || {}), userId: req.user.user_id, replyUserId: req.user.user_id, currentUserId: req.user.user_id };
-  }
-
-  try {
-    switch (action) {
-      case 'categories': {
-        const cacheKey = '/api/forum?action=categories';
-        const result = await executeSWR(cacheKey, async () => {
-          return [
-            { id: 1, title: '🔧 Mecánica y Taller', description: 'Consultas técnicas, bricos y mantenimiento.' },
-            { id: 2, title: '🏍️ Compra-Venta', description: 'Mercadillo entre moteros.' },
-            { id: 3, title: '🗺️ Rutas y Quedadas', description: 'Planea tu próxima salida.' },
-            { id: 4, title: '🏁 General Paddock', description: 'Charlas generales sobre el mundo de las dos ruedas.' }
-          ];
-        }, 3600, 7200); // 1 hora de TTL fresco para categorías
-        return res.json(result);
-      }
-
-      case 'threads': {
-        const cacheKey = `/api/forum?action=threads&category_id=${category_id || ''}`;
-        
-        // Las listas de hilos se cachean por 10s frescos y 30s de gracia SWR
-        const result = await executeSWR(cacheKey, async () => {
-          const threads = await db.select({
-            id: forumPosts.id, title: forumPosts.title, createdAt: forumPosts.createdAt,
-            likes: forumPosts.likes, authorName: users.username, authorAvatar: users.avatarUrl,
-            isPinned: forumPosts.isPinned, isClosed: forumPosts.isClosed
-          }).from(forumPosts).leftJoin(users, eq(forumPosts.userId, users.id))
-            .where(category_id ? eq(forumPosts.category, category_id) : undefined)
-            .orderBy(desc(forumPosts.isPinned), desc(forumPosts.createdAt));
-          return { data: threads };
-        }, 10, 30);
-        return res.json(result);
-      }
-
-      case 'thread-detail': {
-        if (!thread_id) return res.status(400).json({ error: 'Falta thread_id' });
-        const cacheKey = `/api/forum?action=thread-detail&thread_id=${thread_id}`;
-
-        // Detalle de hilos: 5s frescos y 15s de gracia SWR
-        const result = await executeSWR(cacheKey, async () => {
-          const thread = await db.select().from(forumPosts).where(eq(forumPosts.id, parseInt(thread_id))).limit(1);
-          const replies = await db.select({
-            id: forumReplies.id, content: forumReplies.content, createdAt: forumReplies.createdAt,
-            authorName: users.username, authorAvatar: users.avatarUrl, authorXP: users.rankXp
-          }).from(forumReplies).leftJoin(users, eq(forumReplies.userId, users.id))
-            .where(eq(forumReplies.postId, parseInt(thread_id))).orderBy(forumReplies.createdAt);
-          return { thread: thread[0], replies: replies.map(r => ({ ...r, authorRank: calcRank(r.authorXP || 0) })) };
-        }, 5, 15);
-        return res.json(result);
-      }
-
-      case 'create-thread': {
-        if (req.method !== 'POST') return res.status(405).end();
-        const { title, content, userId, category } = req.body;
-        const [newPost] = await db.insert(forumPosts).values({ userId, title, content, category: category || 'general' }).returning();
-        await db.update(users).set({ rankXp: sql`${users.rankXp} + ${XP.POST}` }).where(eq(users.id, userId));
-        
-        // Purgar de inmediato la caché del foro al haber escritura
-        swrCache.invalidatePattern('/api/forum');
-
-        return res.json({ success: true, id: newPost.id });
-      }
-
-      case 'reply': {
-        if (req.method !== 'POST') return res.status(405).end();
-        const { postId, replyUserId, replyContent } = req.body;
-        
-        // Comprobar si el hilo está cerrado
-        const thread = await db.select().from(forumPosts).where(eq(forumPosts.id, postId)).limit(1);
-        if (thread[0]?.isClosed) {
-          return res.status(400).json({ error: 'Este tema está cerrado y no admite más respuestas.' });
-        }
-
-        await db.insert(forumReplies).values({ postId, userId: replyUserId, content: replyContent });
-        await db.update(users).set({ rankXp: sql`${users.rankXp} + ${XP.REPLY}` }).where(eq(users.id, replyUserId));
-        
-        // Purgar de inmediato la caché del foro al haber escritura
-        swrCache.invalidatePattern('/api/forum');
-
-        return res.json({ success: true });
-      }
-
-      case 'toggle-like': {
-        if (req.method !== 'POST') return res.status(405).end();
-        const { targetType, targetId, currentUserId } = req.body;
-        const existing = await db.select().from(forumLikes).where(
-          and(eq(forumLikes.userId, currentUserId), eq(forumLikes.contentType, targetType), eq(forumLikes.contentId, targetId))
-        ).limit(1);
-
-        if (existing.length > 0) {
-          await db.delete(forumLikes).where(eq(forumLikes.id, existing[0].id));
-          if (targetType === 'post') await db.update(forumPosts).set({ likes: sql`${forumPosts.likes} - 1` }).where(eq(forumPosts.id, targetId));
-          
-          swrCache.invalidatePattern('/api/forum');
-          return res.json({ success: true, liked: false });
-        } else {
-          await db.insert(forumLikes).values({ userId: currentUserId, contentType: targetType, contentId: targetId });
-          if (targetType === 'post') await db.update(forumPosts).set({ likes: sql`${forumPosts.likes} + 1` }).where(eq(forumPosts.id, targetId));
-          await db.update(users).set({ rankXp: sql`${users.rankXp} + ${XP.GIVE_LIKE}` }).where(eq(users.id, currentUserId));
-          
-          swrCache.invalidatePattern('/api/forum');
-          return res.json({ success: true, liked: true });
-        }
-      }
-
-      default:
-        return res.status(400).json({ error: 'Acción no reconocida' });
-    }
-  } catch (err: any) {
-    console.error('[FORUM ERROR]:', err);
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// ================================================================
-// USER RANK (nativo PostgreSQL)
-// ================================================================
 app.get('/api/user/:id/rank', requireAuth, async (req: any, res) => {
   try {
     const userId = parseInt(req.params.id);

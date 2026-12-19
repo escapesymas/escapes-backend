@@ -74,11 +74,6 @@ bihrRouter.post('/admin/sync-bihr-stock', requireAdmin, async (_req: any, res: a
   }
 });
 
-// GET /api/admin/sync-bihr-stock/status
-bihrRouter.get('/admin/sync-bihr-stock/status', requireAdmin, async (_req: any, res: any) => {
-  return res.json(lastBihrStockSync() || { status: 'idle' });
-});
-
 // POST /api/admin/bihr/descatalogados — oculta ya los descatalogados de Bihr sin stock (y recupera los reactivados).
 bihrRouter.post('/admin/bihr/descatalogados', async (req: any, res: any) => {
   if (!(await requireAdminRole(req, res))) return;

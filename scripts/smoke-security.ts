@@ -96,8 +96,8 @@ async function main() {
   await check('health/diag como admin sin 2FA', [401, 403], '/api/health/diag', { auth: ADMIN_SIN_2FA });
   await check('mfa/status como admin sin 2FA', 200, '/api/mfa/status', { auth: ADMIN_SIN_2FA });
 
-  // Foro: no se puede publicar en nombre de otro
-  await check('forum create-thread sin sesión', 401, '/api/forum?action=create-thread', {
+  // El foro se archivó el 19/12/2026: sus rutas ya no existen.
+  await check('el foro ya no existe', 404, '/api/forum?action=create-thread', {
     method: 'POST', body: json({ title: 't', content: 'c', userId: 900001 }),
   });
 
