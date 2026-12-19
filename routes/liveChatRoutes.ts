@@ -761,7 +761,10 @@ liveChatRouter.get('/admin/chats/:id/cart', async (req: any, res: any) => {
     // Códigos de descuento del cliente: el que tiene en el carrito y los que
     // le hemos mandado por correo sin usar (para no apilar rebajas).
     const coupons = await getCustomerCoupons(conv.user_id, cart?.promo_code || null);
-    res.json({ items, updatedAt: cart?.updated_at || null, promo: coupons.cart, coupons: coupons.sent });
+    res.json({
+      items, updatedAt: cart?.updated_at || null,
+      promo: coupons.cart, coupons: coupons.sent, usedCoupons: coupons.used,
+    });
   } catch (err: any) {
     console.error('[LIVE CHAT] cart:', err.message);
     res.status(500).json({ error: 'No se pudo cargar el carrito' });
