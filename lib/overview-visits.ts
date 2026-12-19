@@ -6,6 +6,7 @@
  * fijos de allí. Todas las consultas van parametrizadas con el inicio y el final (`timestamptz`) del periodo.
  */
 import { getUmamiPool, getInternalFilterSql } from './umami-db.js';
+import { directTrafficByFamilyBetween } from './visitor-source.js';
 
 export interface VisitsSummary {
   visitors: number;
@@ -43,6 +44,8 @@ export interface VisitsDetail {
   byDay: VisitsDay[];
   topPages: { path: string; title: string; views: number; visitors: number }[];
   sources: { name: string; visitors: number }[];
+  /** Las visitas sin referrer (las que salen como «directo»), por asistente. */
+  directBreakdown: { family: string; sessions: number }[];
   cities: { city: string; country: string; visitors: number }[];
   devices: { device: string; visitors: number }[];
   topSearches: { term: string; count: number }[];
@@ -129,7 +132,7 @@ export async function getVisitsDetail(from: string, to: string, excludeInternal 
   const internal = getInternalFilterSql(excludeInternal, 's');
   const DAY = `to_char(e.created_at AT TIME ZONE 'Europe/Madrid', 'YYYY-MM-DD')`;
 
-  const [days, dayCart, pages, sources, cities, devices, terms] = await Promise.all([
+  const [days, dayCart, pages, sources, cities, devices, terms, directBreakdown] = await Promise.all([
     pool.query(
       `SELECT ${DAY} AS d,
               COUNT(DISTINCT e.session_id) FILTER (WHERE e.event_type = 1) AS visitors,
@@ -200,6 +203,9 @@ export async function getVisitsDetail(from: string, to: string, excludeInternal 
         GROUP BY e.event_name, LOWER(TRIM(ed.string_value))
         ORDER BY n DESC`,
       [from, to]),
+    // El tráfico sin referrer, desglosado por asistente (ChatGPT, Perplexity…):
+    // en Umami sale todo junto como «directo» porque no guarda el user-agent.
+    directTrafficByFamilyBetween(new Date(from), new Date(to)),
   ]);
 
   const cartByDay = new Map<string, number>(dayCart.rows.map((r: any) => [r.d, round2(n(r.value))]));
@@ -212,6 +218,7 @@ export async function getVisitsDetail(from: string, to: string, excludeInternal 
     })),
     topPages: pages.rows.map((r: any) => ({ path: String(r.path), title: String(r.title || ''), views: n(r.views), visitors: n(r.visitors) })),
     sources: sources.rows.map((r: any) => ({ name: String(r.name || 'Otros'), visitors: n(r.visitors) })),
+    directBreakdown,
     cities: cities.rows.map((r: any) => ({ city: String(r.city), country: String(r.country), visitors: n(r.visitors) })),
     devices: devices.rows.map((r: any) => ({ device: String(r.device), visitors: n(r.visitors) })),
     topSearches: termList('search'),

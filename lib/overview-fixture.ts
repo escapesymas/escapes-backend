@@ -50,6 +50,7 @@ export function makeReport(over: { visits?: boolean; yoyNoData?: boolean } = {})
       byDay: days.map((date, i) => ({ date, visitors: 100 + i * 12, pageviews: 300 + i * 30, carts: i, checkouts: i % 2, cartValue: i * 45 })),
       topPages: [{ path: '/', title: 'Escapes y Más — Inicio', views: 240, visitors: 130 }, { path: '/producto/1123423', title: 'Escape TECNIGAS E-Box 2 → ficha', views: 90, visitors: 60 }],
       sources: [{ name: 'Google', visitors: 700 }, { name: 'Directo / sin origen', visitors: 250 }, { name: 'TikTok', visitors: 80 }],
+      directBreakdown: [{ family: 'ChatGPT', sessions: 120 }, { family: 'navegador', sessions: 130 }],
       cities: [{ city: 'Madrid', country: 'ES', visitors: 98 }, { city: 'Desconocida', country: 'US', visitors: 50 }],
       devices: [{ device: 'mobile', visitors: 880 }, { device: 'desktop', visitors: 200 }],
       topSearches: [{ term: 'escape honda pcx', count: 7 }],

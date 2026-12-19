@@ -180,6 +180,7 @@ export interface AnalyticsStatsResponse {
     visitors: number;
     views: number;
   }[];
+
   topLocations: {
     city: string;
     region: string;

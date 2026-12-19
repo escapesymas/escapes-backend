@@ -8,6 +8,7 @@ import {
 import { addStreamClient, writeEvent } from '../lib/agent-stream.js';
 import { authenticateRequest } from '../utils.js';
 import { requireAgent } from '../lib/agent-auth.js';
+import { recordVisitSource } from '../lib/visitor-source.js';
 
 export const pushRouter = Router();
 
@@ -54,6 +55,15 @@ pushRouter.post('/push/visitor-event', visitorLimiter, async (req, res) => {
     let payload = req.body || {};
     if (typeof payload === 'string') {
       try { payload = JSON.parse(payload); } catch {}
+    }
+    // De qué familia es la visita (ChatGPT, Perplexity…): los asistentes abren
+    // los enlaces sin referrer y en Umami salen como «directo» (19/12/2026).
+    if (payload?.event === 'visit') {
+      await recordVisitSource({
+        sessionId: payload?.sessionId,
+        referrer: payload?.referrer,
+        userAgent,
+      }).catch(() => {});
     }
     const result = await handleVisitorEvent({ ...payload, ip, userAgent });
     return res.json({ success: true, ...result });
