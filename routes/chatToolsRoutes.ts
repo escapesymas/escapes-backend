@@ -20,6 +20,7 @@ import {
 } from './liveChatRoutes.js';
 import { ImageSandboxUnavailable } from '../lib/image-sandbox.js';
 import { foreignWords, garbledTokens, unknownWords } from '../chatbot/spanishGuard.js';
+import { splitNotes } from '../lib/chat-notes.js';
 
 export const chatToolsRouter = Router();
 
@@ -331,15 +332,6 @@ async function markNotesDone(conversationId: number) {
   await pool.query(`UPDATE chat_conversations SET notes_ai_at = NOW() WHERE id = $1 AND notes_ai_at IS NULL`, [conversationId]);
 }
 
-/** ¿La nota tiene palabras raras (inglés, fragmentos rotos o inexistentes)? */
-function noteIsDirty(line: string, allowedText: string): boolean {
-  if (foreignWords(line, allowedText).length) return true;
-  if (garbledTokens(line, allowedText).length) return true;
-  // Con una sola palabra desconocida se perdona; con dos o más, la nota no vale.
-  if (unknownWords(line, allowedText).length >= 2) return true;
-  return false;
-}
-
 export async function generateCustomerNotes(conversationId: number) {
   if (notesRunning.has(conversationId)) return;
   notesRunning.add(conversationId);
@@ -373,13 +365,7 @@ export async function generateCustomerNotes(conversationId: number) {
         'Escribe TODA la respuesta en español correcto, con frases completas, sin esas palabras.';
     }
 
-    const notes = (best?.raw || '').split('\n')
-      .map((l) => l.replace(/^\s*[-•*\d.)]+\s*/, '').trim())
-      // Fuera las que solo dicen que no se sabe nada («Sin datos de…», «No indica…»).
-      .filter((l) => l.length >= 4 && !/^(NINGUNA|sin (datos|informaci)|no (hay|se sabe|indica|consta|menciona|aporta))/i.test(l))
-      // Y las que no están en español (la IA se cuela palabras en inglés o rotos).
-      .filter((l) => !noteIsDirty(l, allowedText))
-      .slice(0, 3);
+    const notes = splitNotes(best?.raw || '', allowedText);
 
     if (!notes.length) {
       // Nada que apuntar: la conversación se marca y no se vuelve a mirar.
