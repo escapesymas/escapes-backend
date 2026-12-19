@@ -6458,6 +6458,8 @@ app.post('/api/cart', async (req: any, res: any) => {
       userEmail || (typeof guestEmail === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(guestEmail.trim()) ? guestEmail.trim() : undefined);
 
     const hasItems = Array.isArray(items) && items.length > 0;
+    // 0 = carrito con productos · 1 = carrito vacío (se marca para borrarlo).
+    const isDeleted = hasItems ? 0 : 1;
 
     const existing = await db.execute(sql`
       SELECT id FROM carts WHERE session_token = ${sessionToken}
@@ -6466,9 +6468,9 @@ app.post('/api/cart', async (req: any, res: any) => {
     if (existing.rows.length > 0) {
       await db.execute(sql`
         UPDATE carts
-        SET user_id = ${safeUserId}, items = ${itemsStr}, updated_at = CURRENT_TIMESTAMP, is_deleted = ${hasItems ? 0 : 1},
+        SET user_id = ${safeUserId}, items = ${itemsStr}, updated_at = CURRENT_TIMESTAMP, is_deleted = ${isDeleted},
             promo_code = CASE
-              WHEN ${hasItems ? 0 : 1} = 0 THEN NULL
+              WHEN ${isDeleted} = 1 THEN NULL
               WHEN ${promoCodeGiven} THEN ${safePromoCode}
               ELSE promo_code END
         WHERE session_token = ${sessionToken}
