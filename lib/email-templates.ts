@@ -658,6 +658,44 @@ Si no estás de acuerdo o quieres darnos más información, responde a este corr
   return { subject, text, html };
 }
 
+export interface ChatRatingData {
+  customerName?: string;
+  /** Nombre del asesor que le atendió (para personalizarlo). */
+  agentName?: string;
+  /** Enlace al chat, donde aparecen las estrellas. */
+  chatUrl: string;
+}
+
+/**
+ * Recordatorio de valoración: el cliente cerró la conversación sin valorar y
+ * le pedimos que lo haga (19/12/2026).
+ */
+export function chatRating(d: ChatRatingData): RenderedEmail {
+  const quien = d.agentName ? ` ${d.agentName}` : '';
+  const subject = `¿Qué tal te hemos atendido? · ${BRAND}`;
+  const text = `Hola${d.customerName ? ` ${d.customerName}` : ''},
+
+Gracias por escribirnos${quien ? ` y por dejar que te atendiéramos` : ''}.
+
+Si tienes un momento, ¿nos dejas una valoración de cómo te hemos atendido? Son unos segundos y nos ayudan a seguir mejorando la atención.
+
+Puedes valorarlo aquí: ${d.chatUrl}
+
+Gracias de verdad.${signature}`;
+
+  const html = shell(`
+    ${heading('¿Qué tal te hemos atendido?')}
+    ${greeting(d.customerName)}
+    ${p(`Gracias por escribirnos${quien ? ` y por dejar que te atendiéramos` : ''}.`)}
+    ${p('Si tienes un momento, <strong style="color:' + C.text + '">¿nos dejas una valoración</strong> de cómo te hemos atendido? Son unos segundos y nos ayudan a seguir mejorando la atención.')}
+    ${button(d.chatUrl, 'Valorar mi atención')}
+    ${note('Solo se puede valorar la conversación del chat: si el enlace no te lleva a las estrellas, entra en tu cuenta y abre el chat de Escapes y Más.')}
+    ${fallbackLink(d.chatUrl)}
+  `, 'Valora la atención que has recibido en el chat');
+
+  return { subject, text, html };
+}
+
 export interface GenericData {
   subject: string;
   body: string;
@@ -713,6 +751,7 @@ type TemplateMap = {
   'refund-request-received': RefundRequestReceivedData;
   'refund-processed': RefundProcessedData;
   'refund-rejected': RefundRejectedData;
+  'chat-rating': ChatRatingData;
 };
 
 export type TemplateName = keyof TemplateMap;
@@ -737,6 +776,7 @@ export function renderEmail<K extends keyof TemplateMap>(template: K, data: Temp
     case 'refund-request-received': return refundRequestReceived(data as any);
     case 'refund-processed':    return refundProcessed(data as any);
     case 'refund-rejected':     return refundRejected(data as any);
+    case 'chat-rating':         return chatRating(data as any);
     default: {
       const unknown = (template as string) || 'unknown';
       throw new Error(`Unknown email template: ${unknown}`);

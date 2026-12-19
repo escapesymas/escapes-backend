@@ -352,6 +352,47 @@ export async function generateCustomerNotes(conversationId: number) {
   }
 }
 
+/**
+ * Correo de valoración (19/12/2026): si el cliente cierra la conversación con
+ * el asesor y no deja valoración en los 10 minutos siguientes, se le recuerda
+ * por correo. Solo cuando la conversación la cerró el asesor: las estrellas
+ * («¿Qué tal te hemos atendido?») solo se ven en ese caso, así que en los
+ * demás el enlace no llevaría a nada.
+ */
+async function ratingEmailsJob() {
+  const { rows } = await pool.query(`
+    SELECT c.id, c.user_id, c.agent_name, u.email, u.first_name
+      FROM chat_conversations c
+      JOIN users u ON u.id = c.user_id
+     WHERE c.status = 'closed' AND c.closed_by = 'agent'
+       AND c.rating IS NULL AND c.rating_email_sent_at IS NULL
+       AND c.closed_at < NOW() - INTERVAL '10 minutes'
+       AND c.closed_at > NOW() - INTERVAL '90 minutes'
+     ORDER BY c.closed_at ASC LIMIT 20`);
+  for (const c of rows) {
+    // Se marca antes de enviar (condicional): si el servidor se reinicia, no
+    // se manda dos veces el mismo correo.
+    const claimed = await pool.query(
+      `UPDATE chat_conversations SET rating_email_sent_at = NOW()
+        WHERE id = $1 AND rating_email_sent_at IS NULL RETURNING id`, [c.id]);
+    if (!claimed.rows.length) continue;
+    try {
+      const res = await sendTemplatedEmail('chat-rating', c.email, {
+        customerName: c.first_name || '',
+        agentName: c.agent_name || '',
+        chatUrl: `${PUBLIC_URL}/?chat=1`,
+      });
+      if (res.status === 'permanent_failure') {
+        console.error('[CHAT JOBS] correo de valoración no entregado a', c.email, res.lastError || '');
+      }
+    } catch (e: any) {
+      // Si algo revienta, se desmarca para que otro intento lo recoja.
+      await pool.query(`UPDATE chat_conversations SET rating_email_sent_at = NULL WHERE id = $1`, [c.id]);
+      console.error('[CHAT JOBS] correo de valoración:', e.message);
+    }
+  }
+}
+
 /** Conversaciones cerradas (por quien sea) en los últimos 2 días sin notas de la IA. */
 async function customerNotesJob() {
   const { rows } = await pool.query(
@@ -587,5 +628,7 @@ export function startChatJobs() {
   setInterval(() => run('inactividad', inactivityJob), 60_000);
   setInterval(() => run('pedidos sin pagar', unpaidOrdersJob), 10 * 60_000);
   setInterval(() => run('notas de la IA', customerNotesJob), 60_000);
+  // Correos de valoración: el cliente tiene 10 minutos desde que el asesor cierra.
+  setInterval(() => run('valoraciones', ratingEmailsJob), 2 * 60_000);
   setTimeout(() => run('pedidos sin pagar', unpaidOrdersJob), 60_000);
 }
