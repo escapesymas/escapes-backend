@@ -117,10 +117,17 @@ liveChatRouter.get('/chat/live', async (req: any, res: any) => {
          WHERE status = 'waiting' AND agent_user_id IS NULL AND created_at < $1`, [conv.created_at]);
       queuePosition = q.pos;
     }
+    // Si el asistente habló antes (su conversación se copió aquí) y si ya está valorado:
+    // el cliente puede valorarlo aparte de la persona que le atendió.
+    const { rows: [ai] } = await pool.query(
+      `SELECT (SELECT rating FROM ai_chat_sessions WHERE handoff_conversation_id = $1) AS rating,
+              (SELECT count(*) FROM chat_messages WHERE conversation_id = $1 AND sender = 'ai')::int AS messages`,
+      [conv.id]);
     res.json({
       conversation: {
         id: conv.id, status: conv.status, closedBy: conv.closed_by, agentName: conv.agent_name || status.agentName,
         offline: !!conv.offline, rated: conv.rating != null, queuePosition,
+        aiAnswered: Number(ai?.messages) > 0, aiRated: ai?.rating != null,
         agentTyping: !!conv.agent_typing_at && Date.now() - new Date(conv.agent_typing_at).getTime() < 6000,
         agentReadId: Number(conv.agent_read_id) || 0,
       },
@@ -1009,7 +1016,7 @@ liveChatRouter.get('/admin/advisors/overview', async (req: any, res: any) => {
   const to = validDate(req.query.to) ? new Date(String(req.query.to)) : new Date();
   const from = validDate(req.query.from) ? new Date(String(req.query.from)) : new Date(to.getTime() - 30 * 86400_000);
   try {
-    const [{ rows: people }, { rows: convs }, { rows: orders }, { rows: commissionRows }, { rows: payouts }] = await Promise.all([
+    const [{ rows: people }, { rows: convs }, { rows: orders }, { rows: commissionRows }, { rows: payouts }, { rows: aiStats }] = await Promise.all([
       pool.query(
         `SELECT u.id, u.email, u.role, COALESCE(a.online, FALSE) AS online, COALESCE(a.paused, FALSE) AS paused,
                 COALESCE(a.commission_share, 50)::float AS commission_share,
@@ -1031,6 +1038,14 @@ liveChatRouter.get('/admin/advisors/overview', async (req: any, res: any) => {
       pool.query(
         `SELECT id, agent_user_id, agent_name, amount_cents, method, reference, note, paid_at
          FROM commission_payouts WHERE paid_at >= $1 AND paid_at < $2 ORDER BY paid_at DESC LIMIT 200`, [from, to]),
+      // El asistente IA como un asesor más (19/12/2026): atiende la mayoría de
+      // las conversaciones, así que su nota media es la que más dice de la atención.
+      pool.query(
+        `SELECT count(*)::int AS attended,
+                round(avg(rating)::numeric, 2)::float AS avg_rating, count(rating)::int AS ratings,
+                count(*) FILTER (WHERE handoff_conversation_id IS NOT NULL)::int AS converted
+           FROM ai_chat_sessions
+          WHERE created_at >= $1 AND created_at < $2 AND turns > 0`, [from, to]),
     ]);
 
     const blank = () => ({
@@ -1094,6 +1109,21 @@ liveChatRouter.get('/admin/advisors/overview', async (req: any, res: any) => {
         margin_pct: s.revenue > 0 ? s.margin / (s.revenue / 1.21) : null,
       });
     }
+    // El asistente IA, como asesor más: sin pedidos ni comisión, pero con sus
+    // conversaciones y su valoración. «Conversión» = cuántas passaram a una persona.
+    if (aiStats.length && Number(aiStats[0].attended) > 0) {
+      const a = aiStats[0];
+      agents.push({
+        id: 0, name: 'Asistente IA', email: '', role: 'ia', is_ai: true,
+        online: true, paused: false, commission_share: 0, legal: null,
+        ...blank(),
+        attended: Number(a.attended),
+        avg_rating: a.avg_rating == null ? null : Number(a.avg_rating),
+        ratings: Number(a.ratings),
+        conversion: Number(a.attended) ? Number(a.converted) / Number(a.attended) : null,
+        avg_ticket: null, avg_discount_pct: null, commission_of_margin: null, margin_pct: null,
+      });
+    }
     agents.sort((x, y) => y.revenue - x.revenue || y.attended - x.attended);
 
     const sum = (k: string) => agents.reduce((acc, a: any) => acc + (Number(a[k]) || 0), 0);
@@ -1111,6 +1141,8 @@ liveChatRouter.get('/admin/advisors/overview', async (req: any, res: any) => {
       from: from.toISOString(), to: to.toISOString(), holdDays: COMMISSION_HOLD_DAYS, defaultShare: COMMISSION_SHARE * 100,
       totals: {
         ...totals,
+        // Los totales son del equipo: los chats del asistente aparecen en su
+        // fila, pero no se suman (no prepara pedidos y bajarían la conversión).
         conversion: totals.attended ? totals.paid / totals.attended : null,
         avg_ticket: totals.paid ? Math.round(totals.revenue / totals.paid) : null,
         avg_discount_pct: totals.list_value ? (1 - totals.sold_value / totals.list_value) * 100 : null,

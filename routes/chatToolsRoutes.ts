@@ -6,6 +6,7 @@
  * recordatorio del pedido preparado que no se ha pagado.
  */
 import { Router } from 'express';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { pool } from '../db.js';
 import { requireAgent, requireAdminRole } from '../lib/agent-auth.js';
 import { getCustomerCoupons } from '../lib/customer-coupons.js';
@@ -21,8 +22,20 @@ import {
 import { ImageSandboxUnavailable } from '../lib/image-sandbox.js';
 import { foreignWords, garbledTokens, unknownWords } from '../chatbot/spanishGuard.js';
 import { splitNotes } from '../lib/chat-notes.js';
+import { validRating, isBadRating } from '../lib/rating.js';
+import { validSessionKey } from '../lib/ai-chat-log.js';
 
 export const chatToolsRouter = Router();
+
+/** Valoraciones del asistente: pocas por sesión y por IP (es una ruta pública que escribe). */
+const aiRatingLimiter = rateLimit({
+  keyGenerator: (req: any) => ipKeyGenerator(req.ip || ''),
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Has enviado demasiadas valoraciones. Espera unos minutos.' }
+});
 
 const PUBLIC_URL = (process.env.PUBLIC_BASE_URL || 'https://escapesymas.com').replace(/\/$/, '');
 const eur = (cents: number) => `${(cents / 100).toFixed(2).replace('.', ',')} €`;
@@ -67,8 +80,8 @@ chatToolsRouter.post('/chat/live/image', (req: any, res: any, next: any) => {
 chatToolsRouter.post('/chat/live/rate', async (req: any, res: any) => {
   const auth = customer(req, res);
   if (!auth) return;
-  const rating = parseInt(req.body?.rating, 10);
-  if (!(rating >= 1 && rating <= 5)) return res.status(400).json({ error: 'Valoración no válida' });
+  const rating = validRating(req.body?.rating);
+  if (rating === null) return res.status(400).json({ error: 'Valoración no válida' });
   const comment = clean(req.body?.comment, 1000) || null;
   try {
     const conv = await currentConversation(auth.user_id);
@@ -76,7 +89,7 @@ chatToolsRouter.post('/chat/live/rate', async (req: any, res: any) => {
     const { rows: [r] } = await pool.query(
       `UPDATE chat_conversations SET rating = $2, rating_comment = $3, rated_at = NOW()
        WHERE id = $1 AND rating IS NULL RETURNING agent_name`, [conv.id, rating, comment]);
-    if (r && rating <= 2) {
+    if (r && isBadRating(rating)) {
       const who = await customerName(auth.user_id);
       sendNotificationToAll({
         title: `⭐ ${rating}/5 en el chat de ${who.name}`,
@@ -87,6 +100,40 @@ chatToolsRouter.post('/chat/live/rate', async (req: any, res: any) => {
     res.json({ ok: true });
   } catch (err: any) {
     console.error('[CHAT TOOLS] rate:', err.message);
+    res.status(500).json({ error: 'No se pudo guardar la valoración' });
+  }
+});
+
+// POST /api/chat/ai/rate { sessionKey, rating, comment } — valoración del asistente IA.
+// La IA cuenta como un asesor: el cliente la valora igual que a una persona.
+// La identidad es la clave de sesión de la conversación (la tiene el navegador
+// y es un identificador aleatorio); no hace falta que el cliente tenga cuenta,
+// porque el asistente atiende también a los invitados.
+chatToolsRouter.post('/chat/ai/rate', aiRatingLimiter, async (req: any, res: any) => {
+  const sessionKey = validSessionKey(req.body?.sessionKey);
+  if (!sessionKey) return res.status(400).json({ error: 'Sesión no válida' });
+  const rating = validRating(req.body?.rating);
+  if (rating === null) return res.status(400).json({ error: 'Valoración no válida' });
+  const comment = clean(req.body?.comment, 1000) || null;
+  try {
+    const { rows: [s] } = await pool.query(
+      `UPDATE ai_chat_sessions SET rating = $2, rating_comment = $3, rated_at = NOW()
+        WHERE session_key = $1 AND rating IS NULL AND turns > 0
+        RETURNING id, user_id`, [sessionKey, rating, comment]);
+    if (!s) return res.status(409).json({ error: 'Esta conversación ya está valorada' });
+    if (isBadRating(rating)) {
+      // Una nota baja (0-2) avisa al equipo: el asistente se está equivocando.
+      const who = s.user_id ? await customerName(s.user_id) : { name: 'un visitante' };
+      sendNotificationToAll({
+        title: `⭐ ${rating}/5 del asistente de ${who.name}`,
+        body: (comment || 'Sin comentario.').slice(0, 200),
+        url: '/?tab=ai',
+        category: 'chat',
+      }).catch(() => {});
+    }
+    res.json({ ok: true });
+  } catch (err: any) {
+    console.error('[CHAT TOOLS] rate AI:', err.message);
     res.status(500).json({ error: 'No se pudo guardar la valoración' });
   }
 });
@@ -528,6 +575,33 @@ chatToolsRouter.get('/admin/chat-stats', async (req: any, res: any) => {
       r.agent_name = await agentNameFor(r.agent_user_id);
       r.conversion = r.attended ? r.converted / r.attended : 0;
       r.avg_ticket = r.converted ? Math.round(r.revenue / r.converted) : 0;
+    }
+    // El asistente IA cuenta como un asesor más (19/12/2026): atiende casi
+    // todas las conversaciones, así que su nota media es la que más dice de la
+    // atención. «Conversión» = cuántas acabaron pidiendo a una persona.
+    const { rows: [ai] } = await pool.query(
+      `SELECT count(*)::int AS attended,
+              round(avg(rating)::numeric, 2) AS avg_rating,
+              count(rating)::int AS ratings,
+              count(*) FILTER (WHERE handoff_conversation_id IS NOT NULL)::int AS converted
+         FROM ai_chat_sessions
+        WHERE created_at >= ($1 || '-01')::date AND created_at < (($1 || '-01')::date + INTERVAL '1 month')
+          AND turns > 0`, [month]);
+    if (ai && Number(ai.attended) > 0) {
+      rows.push({
+        agent_user_id: null,
+        agent_name: 'Asistente IA',
+        is_ai: true,
+        attended: Number(ai.attended),
+        avg_first_response_s: null,
+        avg_rating: ai.avg_rating,
+        ratings: Number(ai.ratings),
+        converted: Number(ai.converted),
+        revenue: 0,
+        commission: 0,
+        conversion: Number(ai.attended) ? Number(ai.converted) / Number(ai.attended) : 0,
+        avg_ticket: 0,
+      });
     }
     const { rows: [w] } = await pool.query(
       `SELECT count(*) FILTER (WHERE agent_user_id IS NULL AND status = 'waiting')::int AS waiting_now,
