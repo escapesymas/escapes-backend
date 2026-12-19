@@ -43,7 +43,7 @@ export function decodeEntities(s: string): string {
   });
 }
 
-/** Quita las frases que nombran al proveedor (como withoutSupplier de socialContentAI, sin cargar el chatbot). */
+/** Quita las frases que nombran al proveedor (sin cargar el chatbot). */
 const withoutSupplier = (text: string) => text.split(/(?<=[.!?…:])\s+/).filter((s) => !/bihr/i.test(s)).join(' ');
 
 const escapeText = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');

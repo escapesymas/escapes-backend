@@ -136,7 +136,8 @@ async function peopleAgg(from: string, to: string): Promise<PeopleAgg> {
     pool.query(
       `SELECT COUNT(*) AS n, COUNT(*) FILTER (WHERE status = 'ordered') AS ordered
          FROM chat_orders WHERE ${TZ_RANGE('created_at')}`, [from, to]),
-    pool.query(`SELECT COUNT(*) AS n, AVG(rating) AS avg FROM reviews WHERE ${TZ_RANGE('created_at')}`, [from, to]),
+    // Las reseñas viven en product_reviews (la tabla «reviews» es de la época de WordPress y siempre salió 0).
+    pool.query(`SELECT COUNT(*) AS n, AVG(rating) AS avg FROM product_reviews WHERE ${TZ_RANGE('created_at')}`, [from, to]),
     pool.query(`SELECT COUNT(*) AS n FROM refund_requests WHERE ${TZ_RANGE('created_at')}`, [from, to]),
   ]);
   return {

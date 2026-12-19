@@ -53,9 +53,6 @@ import { authRouter } from './routes/auth.js';
 import { bihrRouter } from './routes/bihr.js';
 import { adminRouter } from './routes/admin.js';
 import { pushRouter } from './routes/pushRoutes.js';
-import { socialContentRouter } from './routes/socialContentRoutes.js';
-import { checkDueSlots, resetInterruptedGenerations } from './lib/socialContentCalendar.js';
-import { pollVideos } from './lib/socialVideo.js';
 import { liveChatRouter, linkChatOrder, chatOrderPaid, proposalOverrides } from './routes/liveChatRoutes.js';
 import { agentRouter } from './routes/agentRoutes.js';
 import { chatToolsRouter, startChatJobs } from './routes/chatToolsRoutes.js';
@@ -285,14 +282,6 @@ const db = sharedDb;
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       );
 
-      CREATE TABLE IF NOT EXISTS seo_autolinks (
-        id SERIAL PRIMARY KEY,
-        keyword VARCHAR(255) NOT NULL UNIQUE,
-        url VARCHAR(500) NOT NULL,
-        active INTEGER DEFAULT 1,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-      );
-
       CREATE TABLE IF NOT EXISTS carts (
         id SERIAL PRIMARY KEY,
         user_id INTEGER,
@@ -502,14 +491,6 @@ const coupons = pgTable('coupons', {
   createdAt: timestamp('created_at').defaultNow(),
 });
 
-const seoAutolinks = pgTable('seo_autolinks', {
-  id: serial('id').primaryKey(),
-  keyword: varchar('keyword', { length: 255 }).notNull().unique(),
-  url: varchar('url', { length: 500 }).notNull(),
-  active: integer('active').default(1),
-  createdAt: timestamp('created_at').defaultNow(),
-});
-
 const pricingRules = pgTable('pricing_rules', {
   id: serial('id').primaryKey(),
   ruleType: varchar('rule_type', { length: 50 }).notNull(), // 'global', 'category', 'brand'
@@ -675,7 +656,9 @@ function localImageForSku(sku: string | null | undefined, variant: ImageVariant 
 // avatares, chat y contenido de redes. En la raíz de uploads también hay
 // ficheros internos (catálogo de Bihr con los precios de compra, zips, logs,
 // CSV): nunca deben ser públicos.
-const PUBLIC_UPLOAD_RE = /^\/(?:(?:optimized|chat|social-content)\/[\w./-]+|avatar-[\w.-]+)\.(?:webp|png|jpe?g|gif|mp4|mov|webm|heic)$/i;
+// La carpeta «social-content» (contenido de TikTok) se archivó el 19/12/2026 y
+// ya no se sirve: sus archivos siguen en el disco, a la espera de borrarlos.
+const PUBLIC_UPLOAD_RE = /^\/(?:(?:optimized|chat)\/[\w./-]+|avatar-[\w.-]+)\.(?:webp|png|jpe?g|gif|mp4|mov|webm|heic)$/i;
 app.use('/uploads', (req: any, res: any, next: any) => {
   const p = decodeURIComponent(String(req.path || ''));
   if (p.includes('..') || !PUBLIC_UPLOAD_RE.test(p)) return res.status(404).end();
@@ -766,7 +749,6 @@ app.use('/api', authRouter);
 app.use('/api', bihrRouter);
 app.use('/api', adminRouter);
 app.use('/api', pushRouter);
-app.use('/api', socialContentRouter);
 app.use('/api', liveChatRouter);
 app.use('/api', agentRouter);
 app.use('/api', chatToolsRouter);
@@ -2907,7 +2889,7 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
           search, brand, category_id, category2_id, category3_id,
           stock_min, stock_max, price_min, price_max,
           dropshipping, ondemand, status,
-          barcode, supplier_code,
+          barcode, supplier_code, has_pending_reviews,
           limit = '100', page = '1', sort = 'created_at', order = 'DESC'
         } = req.query as any;
         const lim = Math.min(parseIntSafe(limit) || 100, 500);
@@ -2990,12 +2972,22 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
           if (!hasConditions) { conditions.append(sql` WHERE `); hasConditions = true; } else { conditions.append(sql` AND `); }
           conditions.append(sql`supplier_code LIKE ${'%' + supplier_code + '%'}`);
         }
+        // Productos con reseñas sin moderar (las reseñas se moderan en la ficha del producto).
+        if (has_pending_reviews === '1' || has_pending_reviews === 'true') {
+          if (!hasConditions) { conditions.append(sql` WHERE `); hasConditions = true; } else { conditions.append(sql` AND `); }
+          conditions.append(sql`id IN (SELECT product_id FROM product_reviews WHERE status <> 'approved')`);
+        }
 
         const allowedSorts = ['created_at', 'name', 'sku', 'price', 'stock', 'brand', 'barcode', 'supplier_code'];
         const safeSort = allowedSorts.includes(sort) ? sort : 'created_at';
         const safeOrder = order === 'ASC' ? 'ASC' : 'DESC';
 
-        const query = sql`SELECT * FROM products ${conditions} ORDER BY ${sql.raw(safeSort)} ${sql.raw(safeOrder)} LIMIT ${lim} OFFSET ${offset}`;
+        const query = sql`
+          SELECT p.*,
+                 (SELECT count(*) FROM product_reviews r WHERE r.product_id = p.id)::int AS review_count,
+                 (SELECT count(*) FROM product_reviews r WHERE r.product_id = p.id AND r.status <> 'approved')::int AS pending_reviews
+            FROM products p ${conditions}
+           ORDER BY ${sql.raw(safeSort)} ${sql.raw(safeOrder)} LIMIT ${lim} OFFSET ${offset}`;
         const products = await db.execute(query);
         const rows = products.rows;
 
@@ -3205,9 +3197,17 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
           }
         }
 
+        // Nº de reseñas del producto (las modera el panel en su ficha).
+        const reviewCountRes = await pool.query(
+          `SELECT count(*)::int AS total,
+                  count(*) FILTER (WHERE status <> 'approved')::int AS pending
+             FROM product_reviews WHERE product_id = $1`, [productId]);
+
         return res.json({
           product,
           live_stock: liveStock,
+          review_count: Number(reviewCountRes.rows[0]?.total || 0),
+          pending_reviews: Number(reviewCountRes.rows[0]?.pending || 0),
           stats: {
             all_time: {
               units_sold: unitsSold,
@@ -3328,6 +3328,53 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
         await cacheBust('cache:filters');
 
         return res.json({ success: true, id: newId });
+      }
+
+      // Pedidos de un cliente (19/12/2026): la ficha del cliente los pedía de la
+      // lista general, que viene truncada a 50 y se queda corta con clientes
+      // antiguos. Aquí van todos los suyos.
+      case 'user-orders': {
+        const userId = parseIntSafe((req.query as any).userId);
+        if (!userId) return res.status(400).json({ error: 'Falta userId' });
+        const ordersRes = await db.execute(sql`
+          SELECT * FROM orders WHERE user_id = ${userId} ORDER BY created_at DESC LIMIT 200
+        `);
+        const result = [];
+        for (const rawOrder of ordersRes.rows) {
+          const order = rawOrder as any;
+          const itemsRes = await db.execute(sql`
+            SELECT oi.*, p.name as product_name
+            FROM order_items oi
+            LEFT JOIN products p ON oi.product_id = p.id
+            WHERE oi.order_id = ${order.id}
+          `);
+          result.push({
+            id: order.id,
+            userId: order.user_id,
+            total: order.total,
+            subtotal: order.subtotal,
+            shippingCost: order.shipping_cost,
+            discountAmount: order.discount_amount,
+            status: order.status,
+            paymentId: order.payment_id,
+            shippingData: order.shipping_data ? JSON.parse(order.shipping_data as string) : {},
+            createdAt: order.created_at,
+            items: itemsRes.rows,
+            bihrTicketId: order.bihr_ticket_id,
+            dropshippingStatus: order.dropshipping_status || 'not_sent',
+            trackingNumber: order.tracking_number,
+            trackingUrl: order.tracking_url,
+            costTotal: order.cost_total || 0,
+            notes: [],
+            invoiceNumber: null,
+            refunded_amount: Number(order.refunded_amount) || 0,
+            paidAt: order.paid_at ? new Date(order.paid_at).toISOString() : null,
+            paymentMethod: order.payment_method || null,
+            lastPaymentError: order.last_payment_error || null,
+            promo_code: order.promo_code || null,
+          });
+        }
+        return res.json(result);
       }
 
       case 'orders-list': {
@@ -3742,12 +3789,16 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
       // REVIEWS ADMIN MANAGEMENT
       // ==========================================
       case 'reviews-list': {
-        const { search = '', status = 'all', rating = 'all', page = '1', limit = '20' } = req.query as any;
+        const { search = '', status = 'all', rating = 'all', page = '1', limit = '20', productId = '' } = req.query as any;
         const pageNum = Math.max(1, parseInt(page) || 1);
         const limitNum = Math.max(1, Math.min(100, parseInt(limit) || 20));
         const offsetNum = (pageNum - 1) * limitNum;
 
         let whereConditions = [];
+        // Filtro por producto: la ficha de producto del panel muestra sus reseñas.
+        if (productId && parseInt(productId) > 0) {
+          whereConditions.push(sql`r.product_id = ${parseInt(productId)}`);
+        }
         if (status && status !== 'all') {
           whereConditions.push(sql`r.status = ${status}`);
         }
@@ -4545,7 +4596,9 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
               WHERE g.user_id = u.id
             ) as "garageTable",
             COALESCE(COUNT(o.id), 0)::int as "totalOrders",
-            COALESCE(SUM(CASE WHEN o.status = 'paid' THEN o.total ELSE 0 END), 0)::int as "totalSpentCents"
+            -- El mismo criterio que la ficha del chat (PAID_STATUSES): antes solo
+            -- contaba 'paid' y el mismo cliente salía con 0 € gastados.
+            COALESCE(SUM(CASE WHEN o.status = ANY(ARRAY['paid','processing','shipped','delivered','completed','partially_refunded']) THEN o.total ELSE 0 END), 0)::int as "totalSpentCents"
           FROM users u
           LEFT JOIN orders o ON o.user_id = u.id
           GROUP BY u.id
@@ -5228,37 +5281,6 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
         return res.json({ success: true });
       }
 
-      case 'seo-autolinks-list': {
-        const linksRes = await db.execute(sql`
-          SELECT * FROM seo_autolinks ORDER BY created_at DESC
-        `);
-        return res.json(linksRes.rows);
-      }
-
-      case 'seo-autolinks-save': {
-        if (req.method !== 'POST') return res.status(405).end();
-        const { keyword, url, active } = req.body;
-        if (!keyword || !url) return res.status(400).json({ error: 'Faltan datos obligatorios' });
-        
-        await db.execute(sql`
-          INSERT INTO seo_autolinks (keyword, url, active)
-          VALUES (${keyword.trim()}, ${url.trim()}, ${active !== undefined ? parseInt(active) : 1})
-          ON CONFLICT (keyword) DO UPDATE
-          SET url = EXCLUDED.url, active = EXCLUDED.active
-        `);
-        return res.json({ success: true });
-      }
-
-      case 'seo-autolinks-delete': {
-        if (req.method !== 'POST') return res.status(405).end();
-        const { linkId } = req.body;
-        if (!linkId) return res.status(400).json({ error: 'Falta linkId' });
-        await db.execute(sql`
-          DELETE FROM seo_autolinks WHERE id = ${parseInt(linkId)}
-        `);
-        return res.json({ success: true });
-      }
-
       case 'shipping-zones-list': {
         const zonesRes = await db.execute(sql`SELECT * FROM shipping_zones ORDER BY id ASC`);
         const methodsRes = await db.execute(sql`SELECT * FROM shipping_methods ORDER BY id ASC`);
@@ -5317,26 +5339,60 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
 
       case 'save-user': {
         if (req.method !== 'POST') return res.status(405).end();
-        const { id, firstName, lastName, email, role, phone, address, city, postcode } = req.body;
+        const { id, firstName, lastName, email, role, phone, address, city, postcode, username } = req.body;
         if (!id) return res.status(400).json({ error: 'Falta id de usuario' });
-        
-        const billingData = JSON.stringify({ 
-          address_1: address || '', 
-          city: city || '', 
-          postcode: postcode || '', 
-          phone: phone || '' 
+
+        const billingData = JSON.stringify({
+          address_1: address || '',
+          city: city || '',
+          postcode: postcode || '',
+          phone: phone || ''
         });
 
+        // El nombre de usuario (@nick) se guarda si viene (19/12/2026: el panel
+        // lo enviaba y no se guardaba). Vacío = se deja como está.
+        const nick = typeof username === 'string' ? username.trim().replace(/^@/, '') : '';
+        if (nick) {
+          const existe = await db.execute(sql`
+            SELECT id FROM users WHERE LOWER(username) = LOWER(${nick}) AND id <> ${parseIntSafe(id)} LIMIT 1
+          `);
+          if (existe.rows.length > 0) return res.status(400).json({ error: 'Ese nombre de usuario ya está en uso' });
+        }
+
         await db.execute(sql`
-          UPDATE users 
-          SET first_name = ${sanitizeString(firstName || '')}, 
-              last_name = ${sanitizeString(lastName || '')}, 
-              email = ${sanitizeString(email || '')}, 
+          UPDATE users
+          SET first_name = ${sanitizeString(firstName || '')},
+              last_name = ${sanitizeString(lastName || '')},
+              email = ${sanitizeString(email || '')},
               role = ${sanitizeString(role || 'customer')},
               billing = ${billingData}
+              ${nick ? sql`, username = ${nick}` : sql``}
           WHERE id = ${parseIntSafe(id)}
         `);
         return res.json({ success: true });
+      }
+
+      // Contadores del menú del panel (19/12/2026): antes el panel se bajaba las
+      // listas enteras de pedidos, usuarios y carritos cada 5 s solo para poner
+      // un número en una insignia. Aquí solo hay COUNTs.
+      case 'dashboard-counters': {
+        const r = await db.execute(sql`
+          SELECT
+            (SELECT count(*) FROM orders WHERE status = 'pending')::int AS pending_orders,
+            (SELECT count(*) FROM carts WHERE COALESCE(is_deleted, 0) = 0
+               AND items IS NOT NULL AND items <> '' AND items <> '[]')::int AS active_carts,
+            (SELECT count(*) FROM product_reviews WHERE status <> 'approved')::int AS pending_reviews,
+            (SELECT count(*) FROM users)::int AS total_users,
+            (SELECT count(*) FROM products)::int AS total_products
+        `);
+        const row = (r.rows[0] || {}) as any;
+        return res.json({
+          pendingOrders: Number(row.pending_orders) || 0,
+          activeCarts: Number(row.active_carts) || 0,
+          pendingReviews: Number(row.pending_reviews) || 0,
+          totalUsers: Number(row.total_users) || 0,
+          totalProducts: Number(row.total_products) || 0,
+        });
       }
 
       default:
@@ -5622,21 +5678,6 @@ app.post('/api/stock-notify', formsLimiter, async (req: any, res: any) => {
     return res.json({ success: true });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err.message });
-  }
-});
-
-app.get('/api/seo/autolinks', async (req, res) => {
-  try {
-    const linksRes = await db.execute(sql`
-      SELECT keyword, url FROM seo_autolinks WHERE active = 1
-    `);
-    const mapping: Record<string, string> = {};
-    linksRes.rows.forEach((row: any) => {
-      mapping[row.keyword] = row.url;
-    });
-    return res.json(mapping);
-  } catch (err: any) {
-    return res.status(500).json({ error: err.message });
   }
 });
 
@@ -7237,17 +7278,6 @@ scheduleJob('correo-reintentos', () => {
   processEmailRetryQueue().catch(e => console.error('[EMAIL RETRY CRON]:', e));
 }, 60 * 1000);
 
-// Calendario de contenido TikTok (cada 5 minutos). Avisa al panel admin
-// cuando toca publicar y el contenido está listo, y una vez al día de lo que
-// queda por preparar. Backed by migrations/031_social_content_calendar.sql.
-scheduleJob('tiktok-calendario', () => {
-  checkDueSlots().catch(e => console.error('[SOCIAL CONTENT CRON]:', e));
-}, 5 * 60 * 1000);
-// Vídeos de Veo en curso: se consulta su operación cada 20 s hasta que terminan.
-scheduleJob('tiktok-videos', () => {
-  pollVideos().catch(e => console.error('[SOCIAL VIDEO CRON]:', e));
-}, 20 * 1000);
-
 // Open tracking pixel hit by customer email clients. Returns a 1x1
 // transparent GIF so the request resolves immediately with no visible
 // artifact on the rendered email.
@@ -7462,7 +7492,6 @@ app.listen(PORT, () => {
   if (jobEnabled('informes-correo')) startOverviewEmailJob();
   // Muestreo del uso real de CPU para Ajustes › Sistema (una muestra cada 5 s, media del último minuto).
   cpuMonitor.start();
-  resetInterruptedGenerations().catch((e) => console.error('[SOCIAL CONTENT] reset:', e.message));
   console.log(`
 ╔══════════════════════════════════════════════════════╗
 ║  🏍️  ESCAPES Y MÁS — Backend API v1.0              ║
