@@ -24,19 +24,19 @@ SEED_SQL="${SEED_SQL:-}"   # ruta de seed-staging-users.sql; si va por stdin jun
 
 # ── Tablas con datos que SÍ se copian: catálogo y configuración, sin datos personales ────────────────────────────
 ALLOW=(
-  products product_links product_tags product_variation_attributes product_variations product_vehicles
+  products product_links product_variation_attributes product_variations
   product_attributes product_attribute_terms attribute_descriptions description_translations name_translations
-  categories tags vehicle_models vehicle_brands brand_logos pricing_rules promotions seo_autolinks
-  shipping_methods shipping_zones tax_classes tax_rates tax_rules catalog_meta global_settings schema_migrations
+  categories tags vehicle_models vehicle_brands brand_logos pricing_rules promotions
+  shipping_methods shipping_zones tax_rules catalog_meta schema_migrations
 )
 # ── Tablas que se crean VACÍAS: clientes, pedidos, chats, avisos, cuentas, secretos y copias de seguridad ─────────
 DENY=(
   admin_notifications admin_push_tokens agent_announcements agent_invitations agent_legal_acceptances agent_notifications
-  ai_chat_sessions app_settings bk_material_promocional_20261003 bk_material_promocional_cats_20261003 cart_abandoned_emails
+  ai_chat_sessions app_settings cart_abandoned_emails
   carts chat_agents chat_conversations chat_messages chat_orders chat_quick_replies commission_payouts coupons customer_notes
-  email_open_tracking email_send_queue forum_likes forum_posts forum_replies garage image_regen_state invoices moto_alert_optout
-  moto_alert_seen moto_alerts order_items order_notes order_status_log orders processed_events product_reviews products_category_backup_20261003
-  products_images_backup_all products_images_backup_v3 push_subscriptions refund_requests reviews social_content_calendar
+  email_open_tracking email_send_queue garage image_regen_state invoices moto_alert_optout
+  moto_alert_seen moto_alerts order_items order_notes order_status_log orders processed_events product_reviews
+  push_subscriptions refund_requests seo_autolinks social_content_calendar
   staff_devices staff_mfa staff_passkeys stock_notifications stripe_webhook_events stripe_webhook_retry_queue users
 )
 # Vistas materializadas que hay que rellenar después de cargar los datos.
