@@ -8,6 +8,7 @@
 import { Router } from 'express';
 import { pool } from '../db.js';
 import { requireAgent, requireAdminRole } from '../lib/agent-auth.js';
+import { getCustomerCoupons } from '../lib/customer-coupons.js';
 import { addMessage, agentNameFor, currentConversation } from '../lib/live-chat.js';
 import { notifyLiveChat, sendPushToUser, sendNotificationToAll } from '../pushService.js';
 import { sendTemplatedEmail } from '../lib/email.js';
@@ -18,6 +19,7 @@ import {
   agentSend, AgentBusyError, saveChatImage,
 } from './liveChatRoutes.js';
 import { ImageSandboxUnavailable } from '../lib/image-sandbox.js';
+import { foreignWords, garbledTokens, unknownWords } from '../chatbot/spanishGuard.js';
 
 export const chatToolsRouter = Router();
 
@@ -309,32 +311,96 @@ export async function ensureFreshSummary(conversationId: number) {
  * Notas internas que la IA apunta en la ficha del cliente al cerrarse una
  * conversación: lo útil para la próxima vez (moto, preferencias, qué quería o
  * compró, pendientes). Sin datos sensibles y sin repetir las que ya hay.
+ *
+ * Se llama al cerrar la conversación (el asesor o el cliente) y, por si acaso,
+ * desde el trabajo automático. Si la IA falla, la conversación NO se marca
+ * como apuntada: se vuelve a intentarlo en el siguiente intento del trabajo.
  */
-async function generateCustomerNotes(conversationId: number) {
-  const { rows: [conv] } = await pool.query(
-    `UPDATE chat_conversations SET notes_ai_at = NOW() WHERE id = $1 AND notes_ai_at IS NULL RETURNING user_id`, [conversationId]);
-  if (!conv) return;
-  const text = await transcript(conversationId);
-  if (!text.includes('Cliente:')) return;
-  const { rows: existing } = await pool.query(
-    `SELECT body FROM customer_notes WHERE customer_user_id = $1 ORDER BY created_at DESC LIMIT 30`, [conv.user_id]);
-  const answer = await askAI(
-    'Eres el ayudante de los asesores de Escapes y Más, tienda de recambios de moto. A partir del chat, apunta hasta 3 notas internas ' +
-    'útiles para futuras atenciones de este cliente: su moto (marca, modelo y año), preferencias (marcas, presupuesto, uso), qué quería o compró ' +
-    'y lo que quedó pendiente o se le prometió. Una nota por línea, que empiece por «- », de 20 palabras como mucho. ' +
-    'Apunta solo hechos que el chat dice; nunca notas sobre lo que no se sabe. No apuntes datos sensibles (teléfonos, direcciones, emails, datos de pago, salud) ni saludos o cortesías. ' +
-    'No repitas lo que ya dicen las notas existentes. Si no hay nada útil, responde solo: NINGUNA.',
-    `Notas existentes:\n${existing.map((n: any) => `- ${n.body}`).join('\n') || '(ninguna)'}\n\nChat:\n${text}`, 500);
-  if (!answer || /^\s*NINGUNA/i.test(answer)) return;
-  const notes = answer.split('\n')
-    .map((l) => l.replace(/^\s*[-•*\d.)]+\s*/, '').trim())
-    // Fuera las que solo dicen que no se sabe nada («Sin datos de…», «No indica…»).
-    .filter((l) => l.length >= 4 && !/^(NINGUNA|sin (datos|informaci)|no (hay|se sabe|indica|consta|menciona|aporta))/i.test(l))
-    .slice(0, 3);
-  for (const body of notes) {
-    await pool.query(
-      `INSERT INTO customer_notes (customer_user_id, author_user_id, author_name, body, source, conversation_id)
-       VALUES ($1, NULL, 'IA', $2, 'ia', $3)`, [conv.user_id, body.slice(0, 500), conversationId]);
+const notesRunning = new Set<number>();
+/** Intentos fallidos por conversación (para no machacar a la IA si está caída). */
+const notesFailedAt = new Map<number, number>();
+
+const NOTES_SYSTEM = 'Eres el ayudante de los asesores de Escapes y Más, tienda de recambios de moto. A partir del chat, apunta hasta 3 notas internas ' +
+  'útiles para futuras atenciones de este cliente: su moto (marca, modelo y año), preferencias (marcas, presupuesto, uso), qué quería o compró ' +
+  'y lo que quedó pendiente o se le prometió. Una nota por línea, que empiece por «- », de 20 palabras como mucho. ' +
+  'Apunta solo hechos que el chat dice; nunca notas sobre lo que no se sabe. No apuntes datos sensibles (teléfonos, direcciones, emails, datos de pago, salud) ni saludos o cortesías. ' +
+  'No repitas lo que ya dicen las notas existentes. Escribe todo en español correcto. Si no hay nada útil, responde solo: NINGUNA.';
+
+/** Marca la conversación como apuntada (para no volver a hacerlo). */
+async function markNotesDone(conversationId: number) {
+  await pool.query(`UPDATE chat_conversations SET notes_ai_at = NOW() WHERE id = $1 AND notes_ai_at IS NULL`, [conversationId]);
+}
+
+/** ¿La nota tiene palabras raras (inglés, fragmentos rotos o inexistentes)? */
+function noteIsDirty(line: string, allowedText: string): boolean {
+  if (foreignWords(line, allowedText).length) return true;
+  if (garbledTokens(line, allowedText).length) return true;
+  // Con una sola palabra desconocida se perdona; con dos o más, la nota no vale.
+  if (unknownWords(line, allowedText).length >= 2) return true;
+  return false;
+}
+
+export async function generateCustomerNotes(conversationId: number) {
+  if (notesRunning.has(conversationId)) return;
+  notesRunning.add(conversationId);
+  try {
+    const { rows: [conv] } = await pool.query(
+      `SELECT user_id, notes_ai_at FROM chat_conversations WHERE id = $1`, [conversationId]);
+    if (!conv || conv.notes_ai_at) return;   // ya está apuntada (o no existe)
+    const text = await transcript(conversationId);
+    if (!text.includes('Cliente:')) { await markNotesDone(conversationId); return; }
+    const { rows: existing } = await pool.query(
+      `SELECT body FROM customer_notes WHERE customer_user_id = $1 ORDER BY created_at DESC LIMIT 30`, [conv.user_id]);
+    const allowedText = `${text}\n${existing.map((n: any) => n.body).join('\n')}`;
+
+    // Hasta 3 intentos: si la respuesta trae palabras raras se le pide otra vez
+    // (igual que en el chat) y se queda con la menos mala.
+    let extra = '';
+    let best: { raw: string; score: number } | null = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const raw = await askAI(extra ? `${NOTES_SYSTEM}\n\n${extra}` : NOTES_SYSTEM,
+        `Notas existentes:\n${existing.map((n: any) => `- ${n.body}`).join('\n') || '(ninguna)'}\n\nChat:\n${text}`, 500);
+      const english = foreignWords(raw || '', allowedText);
+      const garbled = garbledTokens(raw || '', allowedText);
+      const seen = new Set([...english, ...garbled.map((g) => g.toLowerCase())]);
+      const unknown = unknownWords(raw || '', allowedText).filter((w) => !seen.has(w));
+      const score = (!raw?.trim() ? 20 : 0) + (english.length + garbled.length) * 2 + unknown.length;
+      if (!best || score < best.score) best = { raw: raw || '', score };
+      if (score === 0) break;
+      const bad = [...english, ...garbled, ...unknown];
+      console.warn(`[CHAT NOTES] respuesta descartada (palabras raras: ${bad.join(', ')}), intento ${attempt}`);
+      extra = `IMPORTANTE: tu respuesta anterior tenía palabras que no son españolas o no existen (${bad.join(', ')}). ` +
+        'Escribe TODA la respuesta en español correcto, con frases completas, sin esas palabras.';
+    }
+
+    const notes = (best?.raw || '').split('\n')
+      .map((l) => l.replace(/^\s*[-•*\d.)]+\s*/, '').trim())
+      // Fuera las que solo dicen que no se sabe nada («Sin datos de…», «No indica…»).
+      .filter((l) => l.length >= 4 && !/^(NINGUNA|sin (datos|informaci)|no (hay|se sabe|indica|consta|menciona|aporta))/i.test(l))
+      // Y las que no están en español (la IA se cuela palabras en inglés o rotos).
+      .filter((l) => !noteIsDirty(l, allowedText))
+      .slice(0, 3);
+
+    if (!notes.length) {
+      // Nada que apuntar: la conversación se marca y no se vuelve a mirar.
+      await markNotesDone(conversationId);
+      return;
+    }
+    for (const body of notes) {
+      // Por si el trabajo y el cierre generan las notas a la vez.
+      await pool.query(
+        `INSERT INTO customer_notes (customer_user_id, author_user_id, author_name, body, source, conversation_id)
+         SELECT $1, NULL, 'IA', $2, 'ia', $3
+          WHERE NOT EXISTS (SELECT 1 FROM customer_notes WHERE conversation_id = $3 AND body = $2)`,
+        [conv.user_id, body.slice(0, 500), conversationId]);
+    }
+    await markNotesDone(conversationId);
+  } catch (err: any) {
+    // La IA falló: no se marca la conversación, así el trabajo vuelve a intentarlo.
+    notesFailedAt.set(conversationId, Date.now());
+    console.error('[CHAT NOTES] no se pudieron generar las notas:', err.message);
+  } finally {
+    notesRunning.delete(conversationId);
   }
 }
 
@@ -344,7 +410,13 @@ async function customerNotesJob() {
     `SELECT id FROM chat_conversations
      WHERE status = 'closed' AND notes_ai_at IS NULL AND closed_at > NOW() - INTERVAL '2 days'
      ORDER BY closed_at LIMIT 5`);
-  for (const r of rows) await generateCustomerNotes(r.id);
+  const ahora = Date.now();
+  for (const r of rows) {
+    // Si la IA falló hace poco, se espera (no se llama cada minuto).
+    const failed = notesFailedAt.get(r.id) || 0;
+    if (failed && ahora - failed < 30 * 60_000) continue;
+    await generateCustomerNotes(r.id);
+  }
 }
 
 // POST /api/admin/chats/:id/summary — (re)genera el resumen.
@@ -394,13 +466,15 @@ chatToolsRouter.get('/admin/chats/:id/profile', async (req: any, res: any) => {
         `SELECT c.id, c.created_at, c.status, c.agent_name, c.rating, c.offline,
                 (SELECT content FROM chat_messages m WHERE m.conversation_id = c.id AND m.sender = 'customer' ORDER BY id LIMIT 1) AS first_message
          FROM chat_conversations c WHERE c.user_id = $1 AND c.id <> $2 ORDER BY c.created_at DESC LIMIT 20`, [uid, id]).then((r) => r.rows),
-      pool.query(`SELECT id, status, total, created_at, sales_channel FROM orders WHERE user_id = $1 ORDER BY created_at DESC LIMIT 20`, [uid])
+      pool.query(`SELECT id, status, total, created_at, sales_channel, promo_code, discount_amount FROM orders WHERE user_id = $1 ORDER BY created_at DESC LIMIT 20`, [uid])
         .then((r) => r.rows.map((o: any) => ({ ...o, number: formatOrderNumber(o.id, o.created_at) }))),
       pool.query(`SELECT id, author_user_id, author_name, body, source, created_at FROM customer_notes WHERE customer_user_id = $1 ORDER BY created_at DESC LIMIT 100`, [uid])
         .then((r) => r.rows),
     ]);
+    // Códigos de descuento: los que tiene ahora y los que ha usado.
+    const coupons = await getCustomerCoupons(uid);
     const spent = orders.filter((o: any) => PAID_STATUSES.includes(o.status)).reduce((a: number, o: any) => a + Number(o.total || 0), 0);
-    res.json({ user, conversations, orders, notes, spentCents: spent });
+    res.json({ user, conversations, orders, notes, spentCents: spent, coupons });
   } catch (err: any) {
     console.error('[CHAT TOOLS] profile:', err.message);
     res.status(500).json({ error: 'No se pudo cargar la ficha' });

@@ -15,6 +15,7 @@ import {
   isAgentOnline, setAgentOnline, setAgentPaused, isAgentPaused,
 } from '../lib/live-chat.js';
 import { quoteOrder, type PriceOverride } from '../lib/order-pricing.js';
+import { getCustomerCoupons } from '../lib/customer-coupons.js';
 import { productEconomics, maxDiscountPct, discountedCents, commissionCents, netMarginCents, agentCommissionShare, forgetCommissionShare, COMMISSION_HOLD_DAYS, COMMISSION_SHARE } from '../lib/chat-commission.js';
 import { formatOrderNumber } from '../lib/email-templates.js';
 import { AGENT_LEGAL_VERSION } from '../lib/agent-legal.js';
@@ -215,6 +216,8 @@ liveChatRouter.post('/chat/live/close', async (req: any, res: any) => {
     if (conv && conv.status !== 'closed') {
       await pool.query(`UPDATE chat_conversations SET status = 'closed', closed_at = NOW(), closed_by = 'customer' WHERE id = $1`, [conv.id]);
       await addMessage(conv.id, 'system', 'El cliente ha cerrado la conversación.');
+      // La IA apunta las notas de la ficha del cliente (en segundo plano: no se espera).
+      import('./chatToolsRoutes.js').then((m) => m.generateCustomerNotes(conv.id)).catch(() => {});
     }
     res.json({ ok: true });
   } catch (err: any) {
@@ -746,7 +749,7 @@ liveChatRouter.get('/admin/chats/:id/cart', async (req: any, res: any) => {
     const { rows: [conv] } = await pool.query(`SELECT user_id FROM chat_conversations WHERE id = $1`, [id]);
     if (!conv) return res.status(404).json({ error: 'Conversación no encontrada' });
     const { rows: [cart] } = await pool.query(
-      `SELECT items, updated_at FROM carts WHERE user_id = $1 AND COALESCE(is_deleted, 0) = 0
+      `SELECT items, updated_at, promo_code FROM carts WHERE user_id = $1 AND COALESCE(is_deleted, 0) = 0
        ORDER BY updated_at DESC LIMIT 1`, [conv.user_id]);
     let raw: any[] = [];
     try { raw = JSON.parse(cart?.items || '[]'); } catch { raw = []; }
@@ -755,7 +758,10 @@ liveChatRouter.get('/admin/chats/:id/cart', async (req: any, res: any) => {
       const quantity = Math.max(1, Math.min(99, parseInt(it.quantity, 10) || 1));
       return card ? { ...card, quantity } : { id: it.id, name: it.title || it.name || 'Producto', quantity, unavailable: true };
     })));
-    res.json({ items, updatedAt: cart?.updated_at || null });
+    // Códigos de descuento del cliente: el que tiene en el carrito y los que
+    // le hemos mandado por correo sin usar (para no apilar rebajas).
+    const coupons = await getCustomerCoupons(conv.user_id, cart?.promo_code || null);
+    res.json({ items, updatedAt: cart?.updated_at || null, promo: coupons.cart, coupons: coupons.sent });
   } catch (err: any) {
     console.error('[LIVE CHAT] cart:', err.message);
     res.status(500).json({ error: 'No se pudo cargar el carrito' });
@@ -1264,7 +1270,11 @@ liveChatRouter.post('/admin/chats/:id/close', async (req: any, res: any) => {
   try {
     const { rowCount } = await pool.query(
       `UPDATE chat_conversations SET status = 'closed', closed_at = NOW(), closed_by = 'agent' WHERE id = $1 AND status <> 'closed'`, [id]);
-    if (rowCount) await addMessage(id, 'system', 'El asesor ha cerrado la conversación. Si necesitas algo más, el asistente sigue disponible.');
+    if (rowCount) {
+      await addMessage(id, 'system', 'El asesor ha cerrado la conversación. Si necesitas algo más, el asistente sigue disponible.');
+      // La IA apunta las notas de la ficha del cliente (en segundo plano: no se espera).
+      import('./chatToolsRoutes.js').then((m) => m.generateCustomerNotes(id)).catch(() => {});
+    }
     res.json({ ok: true });
   } catch (err: any) {
     res.status(500).json({ error: err.message });

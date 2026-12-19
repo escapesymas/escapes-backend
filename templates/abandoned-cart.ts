@@ -1,5 +1,5 @@
 import {
-  BRAND, C, button, eur, fallbackLink, greeting, heading, highlight, itemsTable, note, p, shell, totalsTable,
+  BRAND, C, button, eur, fallbackLink, greeting, heading, itemsTable, note, p, shell, totalsTable,
   type EmailItem,
 } from '../lib/email-templates.js';
 
@@ -31,24 +31,19 @@ export interface AbandonedCartQuote {
   totalCents: number;
 }
 
-/** Validez del cupón de cada recordatorio, en horas (se muestra en el correo). */
-export const ABANDONED_COUPON_HOURS: Record<2 | 3, number> = { 2: 7 * 24, 3: 48 };
-
 /**
- * Recordatorio de carrito abandonado (1 h, 24 h y 72 h).
+ * Recordatorio de carrito abandonado: un único correo, a las 24 h, SIN descuento.
  *
- * Los recordatorios 2 y 3 llevan un cupón real de un solo uso (`couponCode`),
- * creado en la tabla coupons: se aplica solo al volver al carrito desde el
- * enlace y también se puede escribir a mano en el checkout.
+ * Antes eran tres (a la 1 h, a las 24 h y a las 72 h) y los dos últimos
+ * llevaban un cupón de un solo uso con rebaja. Desde el 19/12/2026 solo sale
+ * un correo y sin cupón: el descuento se queda solo en el tramo por importe
+ * que ya se aplica al pagar.
  */
 export function renderAbandonedCartEmail(
   cart: AbandonedCartRow,
   options: {
     siteUrl: string;
     locale?: string;
-    stage: 1 | 2 | 3;
-    couponCode?: string | null;
-    discountPct?: number;
     customerName?: string;
     /** Enlace alternativo (el envío manual desde el admin usa el carrito de sesión). */
     recoveryUrl?: string;
@@ -58,15 +53,8 @@ export function renderAbandonedCartEmail(
 ): { subject: string; html: string; text: string } {
   const siteUrl = options.siteUrl.replace(/\/$/, '');
   const recoveryUrl = options.recoveryUrl || `${siteUrl}/checkout?recover=${cart.recovery_token}`;
-  const coupon = options.stage > 1 && options.couponCode ? options.couponCode : null;
-  const pct = coupon ? (options.discountPct || 0) : 0;
-  const hours = options.stage === 3 ? ABANDONED_COUPON_HOURS[3] : ABANDONED_COUPON_HOURS[2];
-  const validity = hours >= 48 && hours % 24 === 0 ? `${hours / 24} días` : `${hours} horas`;
 
-  const subject =
-    !coupon ? `¿Se te olvidó algo? Tu carrito te espera · ${BRAND}`
-    : options.stage === 2 ? `Un ${pct}% de descuento para completar tu compra · ${BRAND}`
-    : `Última oportunidad: ${pct}% de descuento en tu carrito · ${BRAND}`;
+  const subject = `¿Se te olvidó algo? Tu carrito te espera · ${BRAND}`;
 
   const snapshot = Array.isArray(cart.cart_snapshot) ? cart.cart_snapshot : [];
   const items: EmailItem[] = snapshot.slice(0, 6).map((item: any) => {
@@ -92,13 +80,10 @@ export function renderAbandonedCartEmail(
   });
   const more = snapshot.length - items.length;
 
-  // Desglose con el descuento que se aplicará al pagar (cupón + descuento por importe).
+  // Desglose con el descuento que se aplicará al pagar (el tramo por importe).
   const q = options.quote;
-  const tierPct = q ? Math.max(0, q.discountPercent - pct) : 0;
-  const discountLabel = !q || q.discountCapped ? 'Descuento'
-    : pct && tierPct ? `Descuento (cupón ${pct} % + ${tierPct} % por importe)`
-    : pct ? `Descuento (cupón ${pct} %)`
-    : `Descuento (${tierPct} % por importe)`;
+  const tierPct = q ? q.discountPercent : 0;
+  const discountLabel = !q || q.discountCapped ? 'Descuento' : `Descuento (${tierPct} % por importe)`;
   const totalLines: Array<{ label: string; value: string; color?: string }> = [];
   if (q) {
     totalLines.push({ label: 'Subtotal', value: eur(q.subtotalCents) });
@@ -109,29 +94,23 @@ export function renderAbandonedCartEmail(
     ? { label: q.discountCents > 0 ? 'Total con descuento' : 'Total', value: eur(q.totalCents) }
     : { label: 'Total del carrito', value: eur(cart.cart_total_cents) };
 
-  const intro = !coupon
-    ? 'Hemos guardado los productos que añadiste. Vuelve cuando quieras para completar tu compra antes de que se agoten.'
-    : options.stage === 2
-      ? `Como vemos que te interesan, te regalamos un <strong style="color:${C.text}">${pct}% de descuento</strong> para completar tu compra.`
-      : `Tu carrito sigue esperándote y tu descuento del <strong style="color:${C.text}">${pct}%</strong> está a punto de caducar.`;
+  const intro = 'Hemos guardado los productos que añadiste. Vuelve cuando quieras para completar tu compra antes de que se agoten.';
 
   const html = shell(`
-    ${heading(!coupon ? 'Has dejado productos en tu carrito' : options.stage === 2 ? 'Te guardamos un descuento' : 'Última oportunidad')}
+    ${heading('Has dejado productos en tu carrito')}
     ${greeting(options.customerName)}
     ${p(intro)}
-    ${coupon ? highlight(`Tu cupón · ${pct}% de descuento`, coupon) : ''}
     ${itemsTable(items)}
     ${more > 0 ? note(`Y ${more} producto${more === 1 ? '' : 's'} más en tu carrito.`) : ''}
     ${totalsTable(totalLines, totalRow)}
-    ${button(recoveryUrl, coupon ? 'Usar mi descuento' : 'Recuperar mi carrito')}
-    ${coupon ? note(`El cupón se aplica solo al volver a tu carrito con este botón (o escríbelo en el checkout). Válido ${validity}, un solo uso. No se acumula sobre productos que ya están en promoción y puede ser menor en los que ya tienen el precio muy ajustado.`) : ''}
+    ${button(recoveryUrl, 'Recuperar mi carrito')}
     ${fallbackLink(recoveryUrl)}
-    ${note('Si no quieres recibir más recordatorios, ignora este correo: no te enviaremos más de tres.')}
-  `, coupon ? `Cupón ${coupon}: ${pct}% de descuento en tu carrito.` : 'Hemos guardado los productos de tu carrito.');
+    ${note('Si no quieres recibir más recordatorios, ignora este correo: no te enviaremos más de uno.')}
+  `, 'Hemos guardado los productos de tu carrito.');
 
   const text = `Hola${options.customerName ? ` ${options.customerName}` : ''},
 
-${!coupon ? 'Has dejado productos en tu carrito en Escapes y Más.' : `Te regalamos un ${pct}% de descuento para completar tu compra. Tu cupón: ${coupon} (válido ${validity}, un solo uso).`}
+Has dejado productos en tu carrito en Escapes y Más.
 
 ${items.map((i) => `- ${i.quantity} × ${i.name}: ${eur(i.priceCents * i.quantity)}`).join('\n')}
 ${totalLines.map((l) => `${l.label}: ${l.value}`).join('\n')}${totalLines.length ? '\n' : ''}${totalRow.label}: ${totalRow.value}

@@ -44,7 +44,7 @@ import { REFUND_REASONS, REFUNDABLE_STATUSES, REFUND_REASON_MIN, REFUND_REASON_M
 import { orderMessagesByOrder, orderMessageView, canReplyToOrder, cleanOrderMessage } from './lib/order-messages.js';
 import Stripe from 'stripe';
 import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
-import { quoteOrder, shippingFor, hasPreviousPaidOrder, MAX_EXTRA_DISCOUNT_PERCENT } from './lib/order-pricing.js';
+import { quoteOrder, shippingFor, hasPreviousPaidOrder } from './lib/order-pricing.js';
 import { repriceProducts, pricingAuto, refreshDto2, applyPromotions, suggestBrandRules, saveBrandRules } from './lib/pricing.js';
 import { isIP } from 'node:net';
 import { catalogRouter } from './routes/catalog.js';
@@ -4487,7 +4487,7 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
               last_activity_at: new Date(), recovery_token: '',
             },
             {
-              siteUrl: PUBLIC_SITE_URL, stage: 1, customerName: firstName || '', quote: await abandonedCartQuote(itemsList, null),
+              siteUrl: PUBLIC_SITE_URL, customerName: firstName || '', quote: await abandonedCartQuote(itemsList),
               recoveryUrl: `${PUBLIC_SITE_URL}/?tab=cart${sessionToken ? `&sessionToken=${encodeURIComponent(sessionToken)}` : ''}`,
             },
           );
@@ -6192,20 +6192,20 @@ app.post('/api/orders/finalize', async (req: any, res: any) => {
 // ================================================================
 // ABANDONED CART EMAIL CRON
 // ================================================================
-import { renderAbandonedCartEmail, ABANDONED_COUPON_HOURS, type AbandonedCartQuote } from './templates/abandoned-cart.js';
+import { renderAbandonedCartEmail, type AbandonedCartQuote } from './templates/abandoned-cart.js';
 
 /**
- * Importes del carrito guardado con el mismo cálculo que el pago (precios de hoy, descuento por importe,
- * cupón y tope de margen), para que el correo enseñe el precio con descuento. Si falla, el correo sale
- * solo con el total guardado.
+ * Importes del carrito guardado con el mismo cálculo que el pago (precios de hoy,
+ * descuento por importe y envío), para que el correo enseñe el precio real. Si
+ * falla, el correo sale solo con el total guardado.
  */
-async function abandonedCartQuote(snapshot: unknown, couponCode: string | null): Promise<AbandonedCartQuote | null> {
+async function abandonedCartQuote(snapshot: unknown): Promise<AbandonedCartQuote | null> {
   try {
     const lines = (Array.isArray(snapshot) ? snapshot : [])
       .map((it: any) => ({ id: parseInt(it?.id ?? it?.product_id), quantity: Math.max(1, parseInt(it?.quantity) || 1) }))
       .filter((l) => Number.isInteger(l.id) && l.id > 0);
     if (!lines.length) return null;
-    const q = await quoteOrder({ cart: lines, country: 'ES', promoCode: couponCode });
+    const q = await quoteOrder({ cart: lines, country: 'ES' });
     if (q.items.length === 0) return null;
     const acc = new Map<number, { cents: number; qty: number }>();
     for (const it of q.items) {
@@ -6228,83 +6228,58 @@ async function processAbandonedCartEmails() {
   try {
     const now = Date.now();
     const HOUR = 60 * 60 * 1000;
-    const windows = [
-      { stage: 1 as const, afterMs: 1 * HOUR, beforeMs: 24 * HOUR, discount: 0 },
-      { stage: 2 as const, afterMs: 24 * HOUR, beforeMs: 72 * HOUR, discount: 0.05 },
-      { stage: 3 as const, afterMs: 72 * HOUR, beforeMs: 168 * HOUR, discount: 0.10 },
-    ];
+    // Un único recordatorio, a las 24 h de abandonar el carrito y SIN descuento
+    // (19/12/2026): antes eran tres correos (1 h, 24 h y 72 h) y los dos
+    // últimos llevaban un cupón de un solo uso con rebaja.
+    const after = new Date(now - 24 * HOUR).toISOString();
+    const before = new Date(now - 72 * HOUR).toISOString();
 
-    for (const w of windows) {
-      const after = new Date(now - w.afterMs).toISOString();
-      const before = new Date(now - w.beforeMs).toISOString();
-      const discountPct = w.discount;
+    const rows = await db.execute(sql`
+      SELECT id, user_email, cart_snapshot, cart_total_cents, emails_sent, recovery_token
+      FROM cart_abandoned_emails
+      WHERE recovered_at IS NULL
+        AND emails_sent = 0
+        AND last_activity_at < ${after}::timestamptz
+        AND last_activity_at >= ${before}::timestamptz
+      ORDER BY last_activity_at ASC
+      LIMIT 50
+    `);
 
-      const rows = await db.execute(sql`
-        SELECT id, user_email, cart_snapshot, cart_total_cents, emails_sent, recovery_token
-        FROM cart_abandoned_emails
-        WHERE recovered_at IS NULL
-          AND emails_sent = ${w.stage - 1}
-          AND last_activity_at < ${after}::timestamptz
-          AND last_activity_at >= ${before}::timestamptz
-        ORDER BY last_activity_at ASC
-        LIMIT 50
-      `);
-
-      for (const raw of rows.rows) {
-        const row = raw as any;
-        const cartTotalCents = Math.round(parseFloat(row.cart_total_cents)) || 0;
-        let discountCents = Math.floor(cartTotalCents * discountPct);
-        try {
-          // Recordatorios 2 y 3: cupón real de un solo uso (antes el correo
-          // anunciaba un descuento que el checkout no aplicaba).
-          let couponCode: string | null = null;
-          // El descuento extra del carrito no pasa del 10 % (tramo + cupón): el cupón solo regala lo que de
-          // verdad suma. Si el carrito ya tiene el 10 % por importe, el recordatorio va sin cupón.
-          const base = w.stage > 1 && discountPct > 0 ? await abandonedCartQuote(row.cart_snapshot, null) : null;
-          const tierPct = base ? base.discountPercent : 0;
-          const pct = Math.max(0, Math.min(Math.round(discountPct * 100), MAX_EXTRA_DISCOUNT_PERCENT - tierPct));
-          if (w.stage > 1 && pct > 0) {
-            const hours = ABANDONED_COUPON_HOURS[w.stage as 2 | 3];
-            couponCode = `VUELVE${pct}-${crypto.randomBytes(4).toString('hex').toUpperCase().slice(0, 6)}`;
-            await pool.query(
-              `INSERT INTO coupons (code, type, value, active, expires_at, max_uses, times_used)
-               VALUES ($1, 'percent', $2, 1, NOW() + ($3 || ' hours')::interval, 1, 0)`,
-              [couponCode, pct, String(hours)]);
+    for (const raw of rows.rows) {
+      const row = raw as any;
+      const cartTotalCents = Math.round(parseFloat(row.cart_total_cents)) || 0;
+      try {
+        // Importes reales del carrito (con el tramo por importe). Sin cupón: el
+        // correo no anuncia ninguna rebaja aparte.
+        const quote = await abandonedCartQuote(row.cart_snapshot);
+        const discountCents = quote?.discountCents ?? 0;
+        const { subject, html, text } = renderAbandonedCartEmail(
+          {
+            id: row.id,
+            user_email: row.user_email,
+            cart_snapshot: row.cart_snapshot,
+            cart_total_cents: cartTotalCents,
+            discount_cents: discountCents,
+            emails_sent: row.emails_sent,
+            last_activity_at: new Date(),
+            recovery_token: row.recovery_token,
+          },
+          {
+            siteUrl: PUBLIC_SITE_URL,
+            quote,
           }
-          const quote = await abandonedCartQuote(row.cart_snapshot, couponCode);
-          if (quote) discountCents = quote.discountCents;
-          const { subject, html, text } = renderAbandonedCartEmail(
-            {
-              id: row.id,
-              user_email: row.user_email,
-              cart_snapshot: row.cart_snapshot,
-              cart_total_cents: cartTotalCents,
-              discount_cents: discountCents,
-              emails_sent: row.emails_sent,
-              last_activity_at: new Date(),
-              recovery_token: row.recovery_token,
-            },
-            {
-              siteUrl: PUBLIC_SITE_URL,
-              stage: w.stage,
-              couponCode,
-              discountPct: pct,
-              quote,
-            }
-          );
-          await sendMail(row.user_email, subject, text, html);
-          await db.execute(sql`
-            UPDATE cart_abandoned_emails
-            SET emails_sent = ${w.stage},
-                last_emailed_at = NOW(),
-                discount_cents = ${discountCents},
-                coupon_code = COALESCE(${couponCode}, coupon_code)
-            WHERE id = ${row.id}
-          `);
-          console.log(`[ABANDONED CART] Stage ${w.stage} email sent to ${row.user_email} (cart id ${row.id})`);
-        } catch (sendErr: any) {
-          console.error(`[ABANDONED CART] Failed to send stage ${w.stage} to ${row.user_email}:`, sendErr.message);
-        }
+        );
+        await sendMail(row.user_email, subject, text, html);
+        await db.execute(sql`
+          UPDATE cart_abandoned_emails
+          SET emails_sent = 1,
+              last_emailed_at = NOW(),
+              discount_cents = ${discountCents}
+          WHERE id = ${row.id}
+        `);
+        console.log(`[ABANDONED CART] email enviado a ${row.user_email} (cart id ${row.id})`);
+      } catch (sendErr: any) {
+        console.error(`[ABANDONED CART] Failed to send email to ${row.user_email}:`, sendErr.message);
       }
     }
   } catch (e: any) {
@@ -6462,9 +6437,16 @@ app.post('/api/cart', async (req: any, res: any) => {
     // aceptaban userId/userEmail del body y además se hacía un UPDATE sobre
     // users con esos datos, lo que permitía cambiar el email de cualquier
     // cuenta sin autenticarse.
-    const { sessionToken, items, guestEmail } = req.body;
+    const { sessionToken, items, guestEmail, promoCode } = req.body;
     if (!sessionToken) return res.status(400).json({ error: 'Falta sessionToken' });
     const itemsStr = JSON.stringify(items || []);
+    // Cupón que el cliente tiene aplicado en el carrito. Solo se guarda para
+    // poder mostrárselo al asesor en el chat (no da ningún derecho por sí solo:
+    // el cobro lo valida siempre el presupuesto del servidor). Si el cliente no
+    // manda el campo, el cupón guardado se queda como está.
+    const promoCodeGiven = Object.prototype.hasOwnProperty.call(req.body || {}, 'promoCode');
+    const promoCodeNorm = typeof promoCode === 'string' ? promoCode.trim().toUpperCase().slice(0, 50) : '';
+    const safePromoCode = promoCodeNorm || null;
 
     const safeUserId: number | null = req.user?.user_id ?? null;
     const userEmail: string | undefined = req.user?.email;
@@ -6484,13 +6466,17 @@ app.post('/api/cart', async (req: any, res: any) => {
     if (existing.rows.length > 0) {
       await db.execute(sql`
         UPDATE carts
-        SET user_id = ${safeUserId}, items = ${itemsStr}, updated_at = CURRENT_TIMESTAMP, is_deleted = ${hasItems ? 0 : 1}
+        SET user_id = ${safeUserId}, items = ${itemsStr}, updated_at = CURRENT_TIMESTAMP, is_deleted = ${hasItems ? 0 : 1},
+            promo_code = CASE
+              WHEN ${hasItems ? 0 : 1} = 0 THEN NULL
+              WHEN ${promoCodeGiven} THEN ${safePromoCode}
+              ELSE promo_code END
         WHERE session_token = ${sessionToken}
       `);
     } else if (hasItems) {
       await db.execute(sql`
-        INSERT INTO carts (user_id, session_token, items, is_deleted)
-        VALUES (${safeUserId}, ${sessionToken}, ${itemsStr}, 0)
+        INSERT INTO carts (user_id, session_token, items, is_deleted, promo_code)
+        VALUES (${safeUserId}, ${sessionToken}, ${itemsStr}, 0, ${promoCodeGiven ? safePromoCode : null})
       `);
     }
 
@@ -6698,6 +6684,7 @@ app.get('/api/cart', async (req: any, res: any) => {
         userId: cart.user_id,
         sessionToken: cart.session_token,
         items: Array.isArray(parsedItems) ? parsedItems : [],
+        promoCode: cart.promo_code || null,
         updatedAt: cart.updated_at
       });
     } else {
