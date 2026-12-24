@@ -86,7 +86,7 @@ export async function createInvoiceForOrder(orderId: number) {
     doc.fontSize(10).font('Helvetica').fillColor('#000000')
       .text(`${shippingData.firstName || ''} ${shippingData.lastName || ''}`, 50, 145)
       .text(shippingData.email || '', 50, 158)
-      .text(shippingData.address || '', 50, 171)
+      .text(shippingData.address1 || '', 50, 171)
       .text(`${shippingData.city || ''} ${shippingData.postcode || ''} ${shippingData.country || ''}`, 50, 184);
 
     doc.fontSize(8).font('Helvetica-Bold').fillColor('#888888').text('PEDIDO Nº:', 350, 130);

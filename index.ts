@@ -2406,7 +2406,7 @@ async function createInvoiceForOrder(orderId: number) {
     doc.fontSize(10).font('Helvetica').fillColor('#000000')
       .text(`${shippingData.firstName || ''} ${shippingData.lastName || ''}`, 50, 145)
       .text(shippingData.email || '', 50, 158)
-      .text(shippingData.address || '', 50, 171)
+      .text(shippingData.address1 || '', 50, 171)
       .text(`${shippingData.city || ''} ${shippingData.postcode || ''} ${shippingData.country || ''}`, 50, 184);
 
     doc.fontSize(8).font('Helvetica-Bold').fillColor('#888888').text('PEDIDO Nº:', 350, 130);
@@ -3852,8 +3852,8 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
           firstName: shippingData.firstName || '',
           lastName: shippingData.lastName || '',
           companyName: shippingData.companyName || '',
-          street: `${shippingData.address || ''} ${shippingData.apartment || ''}`.trim(),
-          zipCode: shippingData.zipCode || '',
+          street: (shippingData.address1 || '').trim(),
+          zipCode: shippingData.postcode || '',
           city: shippingData.city || '',
           countryCode: shippingData.country || 'ES',
           phoneNumber: shippingData.phone || '',

@@ -44,7 +44,7 @@ bihrRouter.post('/bihr/order', requireAdmin, async (req: any, res: any) => {
       deliveryAddress: {
         firstName: shippingData?.firstName || '',
         lastName: shippingData?.lastName || '',
-        street: shippingData?.address || '',
+        street: shippingData?.address1 || '',
         zipCode: shippingData?.postcode || '',
         city: shippingData?.city || '',
         countryCode: shippingData?.country || 'ES',
