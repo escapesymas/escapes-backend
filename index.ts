@@ -4,6 +4,7 @@ import './lib/staging-guard.js';
 import { isStaging, jobEnabled, scheduleJob, deferJob } from './lib/app-env.js';
 import { taxInTotal } from './lib/tax.js';
 import { trimEspacios, partesDireccion } from './lib/shipping-data.js';
+import { idsDeCarrito, carritoCubierto } from './lib/cart-closed.js';
 import express from 'express';
 import fs from 'fs';
 import zlib from 'zlib';
@@ -5455,7 +5456,7 @@ const MIN_ORDER_MESSAGE = 'El importe mínimo para pagar es de 0,50 €. Añade 
 
 app.post('/api/orders/create', async (req: any, res: any) => {
   try {
-    const { cart, paymentMethod, promoCode } = req.body;
+    const { cart, paymentMethod, promoCode, sessionToken } = req.body;
     const shippingData = req.body?.shippingData;
     if (!Array.isArray(cart) || cart.length === 0) return res.status(400).json({ error: 'El carrito está vacío' });
     if (cart.length > 100) return res.status(400).json({ error: 'Demasiados productos en el carrito' });
@@ -5548,6 +5549,15 @@ app.post('/api/orders/create', async (req: any, res: any) => {
         console.error('[MARK RECOVERED ERROR]:', e.message);
       }
     }
+
+    // El carrito que se acaba de convertir en pedido se cierra: si no, el panel
+    // lo enseña como «abandonado» y, si el cliente vuelve a la tienda con el
+    // carrito guardado en el navegador, se le volvía a avisar de un producto
+    // que ya había comprado.
+    await cerrarCarritoPorPedido(
+      typeof sessionToken === 'string' && sessionToken.length > 0 ? sessionToken : undefined,
+      dbUserId,
+    );
 
     // Pedido + líneas en una única transacción: si falla una línea no queda
     // un pedido huérfano sin productos.
@@ -5983,6 +5993,7 @@ async function processAbandonedCartEmails() {
       SELECT id, user_email, cart_snapshot, cart_total_cents, emails_sent, recovery_token
       FROM cart_abandoned_emails
       WHERE recovered_at IS NULL
+        AND purchased_at IS NULL
         AND emails_sent = 0
         AND last_activity_at < ${after}::timestamptz
         AND last_activity_at >= ${before}::timestamptz
@@ -6176,6 +6187,58 @@ scheduleJob('feed-google', () => {
 // ================================================================
 // PERSISTENT CART ENDPOINTS
 // ================================================================
+
+/**
+ * ¿El cliente ya pagó los artículos de este carrito?
+ *
+ * Se mira en los pedidos pagados de los últimos 30 días con el mismo correo
+ * (el de la cuenta si tiene sesión, o el que dejó en el carrito).
+ */
+async function carritoYaComprado(email: string, items: any[]): Promise<boolean> {
+  try {
+    const ids = idsDeCarrito(items);
+    if (ids.length === 0) return false;
+    const res = await db.execute(sql`
+      SELECT oi.product_id, SUM(oi.quantity)::int AS qty
+      FROM order_items oi
+      JOIN orders o ON o.id = oi.order_id
+      WHERE oi.product_id IN (${buildInClause(ids)})
+        AND o.paid_at IS NOT NULL
+        AND o.status NOT IN ('cancelled', 'refunded')
+        AND o.created_at > NOW() - INTERVAL '30 days'
+        AND lower(COALESCE(o.shipping_data::jsonb->>'email', '')) = lower(${email})
+      GROUP BY oi.product_id
+    `);
+    return carritoCubierto(items, res.rows as any[]);
+  } catch (e: any) {
+    console.error('[CART CLOSED CHECK ERROR]:', e.message);
+    return false;
+  }
+}
+
+/**
+ * Cierra el carrito que se acaba de convertir en pedido: deja de existir para
+ * el panel (que lo enseña como «abandonado» si no) y no vuelve a salir de ahí.
+ */
+async function cerrarCarritoPorPedido(sessionToken: string | undefined, userId: number | null) {
+  try {
+    if (sessionToken) {
+      await db.execute(sql`
+        UPDATE carts
+        SET is_deleted = 1, items = '[]'::jsonb, updated_at = CURRENT_TIMESTAMP
+        WHERE session_token = ${sessionToken}
+      `);
+    }
+    if (userId) {
+      await db.execute(sql`
+        UPDATE users SET cart = '[]'::jsonb WHERE id = ${userId}
+      `);
+    }
+  } catch (e: any) {
+    console.error('[CART CLOSE ERROR]:', e.message);
+  }
+}
+
 app.post('/api/cart', async (req: any, res: any) => {
   try {
     // La identidad sale SIEMPRE del JWT (cookie eym_jwt o Bearer). Antes se
@@ -6242,7 +6305,18 @@ app.post('/api/cart', async (req: any, res: any) => {
     try {
       const safeEmail = (correoAviso && correoAviso !== 'undefined' && correoAviso.includes('@')) ? correoAviso : null;
       const safeItems = Array.isArray(items) ? items.filter((it: any) => it && (it.id || it.product_id)) : [];
-      if (safeEmail && safeItems.length > 0) {
+      // Si el cliente ya pagó esos artículos, el carrito que queda en su
+      // navegador es el mismo que ya compró: no se apunta como «abandonado»
+      // (si no, a las 24 h le llegaba un correo pidiéndole que lo comprara).
+      if (safeEmail && safeItems.length > 0 && await carritoYaComprado(safeEmail, safeItems)) {
+        await db.execute(sql`
+          UPDATE cart_abandoned_emails
+          SET recovered_at = COALESCE(recovered_at, NOW()),
+              purchased_at = COALESCE(purchased_at, NOW()),
+              last_activity_at = NOW()
+          WHERE user_email = ${safeEmail} AND purchased_at IS NULL
+        `);
+      } else if (safeEmail && safeItems.length > 0) {
         // La tienda manda los precios del carrito en euros (1127.3 = 1.127,30 €). Antes se adivinaba la unidad
         // y los precios de 1.000 € o más, o sin decimales, se tomaban por céntimos (el aviso decía 11,27 €).
         const cartTotalCents = Math.round(safeItems.reduce((acc: number, it: any) => {
