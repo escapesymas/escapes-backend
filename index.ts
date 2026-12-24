@@ -6228,13 +6228,13 @@ async function cerrarCarritoPorPedido(sessionToken: string | undefined, userId: 
     if (sessionToken) {
       await db.execute(sql`
         UPDATE carts
-        SET is_deleted = 1, items = '[]'::jsonb, updated_at = CURRENT_TIMESTAMP
+        SET is_deleted = 1, items = '[]', updated_at = CURRENT_TIMESTAMP
         WHERE session_token = ${sessionToken}
       `);
     }
     if (userId) {
       await db.execute(sql`
-        UPDATE users SET cart = '[]'::jsonb WHERE id = ${userId}
+        UPDATE users SET cart = '[]' WHERE id = ${userId}
       `);
     }
   } catch (e: any) {
