@@ -47,3 +47,19 @@ export function direccionEnLinea(d: ShippingData | null | undefined): string {
   if (!d) return '';
   return [d.address1, d.postcode, d.city].map((x) => (x || '').trim()).filter(Boolean).join(', ');
 }
+
+/**
+ * La dirección por partes, ya limpia. Es la que usan las facturas (dos líneas:
+ * calle y luego ciudad, código postal y país) y la etiqueta del proveedor.
+ */
+export function partesDireccion(d: ShippingData | null | undefined) {
+  const t = (x: unknown) => (typeof x === 'string' ? x.trim() : '');
+  return {
+    calle: t(d?.address1),
+    cp: t(d?.postcode),
+    ciudad: t(d?.city),
+    provincia: t(d?.province),
+    pais: t(d?.country) || 'ES',
+  };
+}
+

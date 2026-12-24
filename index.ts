@@ -3,7 +3,7 @@ import 'dotenv/config';
 import './lib/staging-guard.js';
 import { isStaging, jobEnabled, scheduleJob, deferJob } from './lib/app-env.js';
 import { taxInTotal } from './lib/tax.js';
-import { trimEspacios } from './lib/shipping-data.js';
+import { trimEspacios, partesDireccion } from './lib/shipping-data.js';
 import express from 'express';
 import fs from 'fs';
 import zlib from 'zlib';
@@ -2349,6 +2349,7 @@ async function createInvoiceForOrder(orderId: number) {
   const items = itemsRes.rows as any[];
 
   const shippingData = trimEspacios((() => { try { return JSON.parse(order.shipping_data || '{}'); } catch { return {}; } })());
+  const dir = partesDireccion(shippingData);
   const subtotal = order.subtotal || order.total || 0;
   const shippingCost = order.shipping_cost || 0;
   const discountAmount = order.discount_amount || 0;
@@ -2407,8 +2408,8 @@ async function createInvoiceForOrder(orderId: number) {
     doc.fontSize(10).font('Helvetica').fillColor('#000000')
       .text(`${shippingData.firstName || ''} ${shippingData.lastName || ''}`, 50, 145)
       .text(shippingData.email || '', 50, 158)
-      .text(shippingData.address1 || '', 50, 171)
-      .text(`${shippingData.city || ''} ${shippingData.postcode || ''} ${shippingData.country || ''}`, 50, 184);
+      .text(dir.calle, 50, 171)
+      .text(`${dir.ciudad} ${dir.cp} ${dir.pais}`, 50, 184);
 
     doc.fontSize(8).font('Helvetica-Bold').fillColor('#888888').text('PEDIDO Nº:', 350, 130);
     doc.fontSize(10).font('Helvetica').fillColor('#000000')
@@ -3849,14 +3850,15 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
 
         const shippingData = trimEspacios(order.shipping_data ? JSON.parse(order.shipping_data as string) : {});
 
+        const dir = partesDireccion(shippingData);
         const deliveryAddress = {
           firstName: shippingData.firstName || '',
           lastName: shippingData.lastName || '',
           companyName: shippingData.companyName || '',
-          street: (shippingData.address1 || '').trim(),
-          zipCode: shippingData.postcode || '',
-          city: shippingData.city || '',
-          countryCode: shippingData.country || 'ES',
+          street: dir.calle,
+          zipCode: dir.cp,
+          city: dir.ciudad,
+          countryCode: dir.pais,
           phoneNumber: shippingData.phone || '',
           email: shippingData.email || '',
         };

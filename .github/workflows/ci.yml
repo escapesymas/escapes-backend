@@ -89,3 +89,4 @@ jobs:
           node --import tsx index.ts > backend.log 2>&1 &
           for i in $(seq 1 60); do curl -sf localhost:3901/api/health >/dev/null && break; sleep 2; done
           API_BASE=http://localhost:3901 npx tsx scripts/smoke-security.ts || (tail -50 backend.log; exit 1)
+          API_BASE=http://localhost:3901 npx tsx scripts/smoke-shipping.ts || (tail -50 backend.log; exit 1)

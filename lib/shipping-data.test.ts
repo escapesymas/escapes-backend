@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { trimEspacios, direccionEnLinea } from './shipping-data.js';
+import { trimEspacios, direccionEnLinea, partesDireccion } from './shipping-data.js';
 
 describe('trimEspacios', () => {
   it('quita los espacios sueltos del principio y del final de cada texto', () => {
@@ -48,5 +48,24 @@ describe('direccionEnLinea', () => {
   it('deja fuera lo que falte', () => {
     expect(direccionEnLinea({ city: 'Miguelturra' })).toBe('Miguelturra');
     expect(direccionEnLinea(null)).toBe('');
+  });
+});
+
+describe('partesDireccion', () => {
+  it('devuelve la calle, el código postal y la ciudad limpios', () => {
+    expect(partesDireccion({
+      address1: ' Calle Francisco Fernández Ordóñez N°39 ',
+      postcode: ' 13170 ',
+      city: ' Miguelturra ',
+    })).toEqual({ calle: 'Calle Francisco Fernández Ordóñez N°39', cp: '13170', ciudad: 'Miguelturra', provincia: '', pais: 'ES' });
+  });
+
+  it('usa el país que viene y, si no, España', () => {
+    expect(partesDireccion({ country: 'PT' }).pais).toBe('PT');
+    expect(partesDireccion({}).pais).toBe('ES');
+  });
+
+  it('aguanta que no haya datos', () => {
+    expect(partesDireccion(null).calle).toBe('');
   });
 });

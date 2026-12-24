@@ -7,7 +7,7 @@ import path from 'path';
 import PDFDocument from 'pdfkit';
 import { parseIntSafe, authenticateRequest } from '../utils.js';
 import { customerInvoicesEnabled } from '../lib/customer-invoices.js';
-import { trimEspacios } from '../lib/shipping-data.js';
+import { trimEspacios, partesDireccion } from '../lib/shipping-data.js';
 
 export const ordersRouter = Router();
 
@@ -36,6 +36,7 @@ export async function createInvoiceForOrder(orderId: number) {
   const items = itemsRes.rows as any[];
 
   const shippingData = trimEspacios((() => { try { return JSON.parse(order.shipping_data || '{}'); } catch { return {}; } })());
+  const dir = partesDireccion(shippingData);
   const subtotal = order.subtotal || order.total || 0;
   const shippingCost = order.shipping_cost || 0;
   const discountAmount = order.discount_amount || 0;
@@ -87,8 +88,8 @@ export async function createInvoiceForOrder(orderId: number) {
     doc.fontSize(10).font('Helvetica').fillColor('#000000')
       .text(`${shippingData.firstName || ''} ${shippingData.lastName || ''}`, 50, 145)
       .text(shippingData.email || '', 50, 158)
-      .text(shippingData.address1 || '', 50, 171)
-      .text(`${shippingData.city || ''} ${shippingData.postcode || ''} ${shippingData.country || ''}`, 50, 184);
+      .text(dir.calle, 50, 171)
+      .text(`${dir.ciudad} ${dir.cp} ${dir.pais}`, 50, 184);
 
     doc.fontSize(8).font('Helvetica-Bold').fillColor('#888888').text('PEDIDO Nº:', 350, 130);
     doc.fontSize(10).font('Helvetica').fillColor('#000000')
