@@ -6198,13 +6198,16 @@ async function carritoYaComprado(email: string, items: any[]): Promise<boolean> 
   try {
     const ids = idsDeCarrito(items);
     if (ids.length === 0) return false;
+    // Cuenta como comprado si el pedido está pagado o si es muy reciente y no
+    // ha fallado: entre que se crea el pedido y que Stripe confirma el cobro
+    // pasa un rato, y el cliente puede volver a mandar su carrito en ese hueco.
     const res = await db.execute(sql`
       SELECT oi.product_id, SUM(oi.quantity)::int AS qty
       FROM order_items oi
       JOIN orders o ON o.id = oi.order_id
       WHERE oi.product_id IN (${buildInClause(ids)})
-        AND o.paid_at IS NOT NULL
-        AND o.status NOT IN ('cancelled', 'refunded')
+        AND o.status NOT IN ('cancelled', 'refunded', 'payment_failed')
+        AND (o.paid_at IS NOT NULL OR o.created_at > NOW() - INTERVAL '24 hours')
         AND o.created_at > NOW() - INTERVAL '30 days'
         AND lower(COALESCE(o.shipping_data::jsonb->>'email', '')) = lower(${email})
       GROUP BY oi.product_id
