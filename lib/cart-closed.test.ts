@@ -46,6 +46,10 @@ describe('carritoCubierto', () => {
     expect(carritoCubierto([{ id: 10, quantity: 1 }], [])).toBe(false);
   });
 
+  it('acepta que la SQL lo llame «qty»', () => {
+    expect(carritoCubierto([{ id: 10, quantity: 2 }], [{ product_id: 10, qty: 2 }])).toBe(true);
+  });
+
   it('no se fía de un artículo sin id', () => {
     expect(carritoCubierto([{ quantity: 1 }], [{ product_id: 10, quantity: 1 }])).toBe(false);
   });

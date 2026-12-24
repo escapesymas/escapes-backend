@@ -6202,7 +6202,7 @@ async function carritoYaComprado(email: string, items: any[]): Promise<boolean> 
     // ha fallado: entre que se crea el pedido y que Stripe confirma el cobro
     // pasa un rato, y el cliente puede volver a mandar su carrito en ese hueco.
     const res = await db.execute(sql`
-      SELECT oi.product_id, SUM(oi.quantity)::int AS qty
+      SELECT oi.product_id, SUM(oi.quantity)::int AS quantity
       FROM order_items oi
       JOIN orders o ON o.id = oi.order_id
       WHERE oi.product_id IN (${buildInClause(ids)})
@@ -6272,11 +6272,29 @@ app.post('/api/cart', async (req: any, res: any) => {
     // 0 = carrito con productos · 1 = carrito vacío (se marca para borrarlo).
     const isDeleted = hasItems ? 0 : 1;
 
+    // Si el cliente ya compró estos artículos, el carrito que manda su navegador
+    // es el mismo que ya está pagado: no se vuelve a abrir ni se apunta como
+    // «abandonado» (si no, a las 24 h le llegaba un correo de «te dejaste esto»).
+    const safeEmail = (correoAviso && correoAviso !== 'undefined' && correoAviso.includes('@')) ? correoAviso : null;
+    const safeItems = Array.isArray(items) ? items.filter((it: any) => it && (it.id || it.product_id)) : [];
+    const carritoComprado = safeEmail && safeItems.length > 0
+      ? await carritoYaComprado(safeEmail, safeItems)
+      : false;
+
     const existing = await db.execute(sql`
       SELECT id FROM carts WHERE session_token = ${sessionToken}
     `);
 
-    if (existing.rows.length > 0) {
+    if (carritoComprado) {
+      // El carrito ya está comprado: se deja cerrado (o no se crea).
+      if (existing.rows.length > 0) {
+        await db.execute(sql`
+          UPDATE carts
+          SET is_deleted = 1, items = '[]', updated_at = CURRENT_TIMESTAMP
+          WHERE id = ${(existing.rows[0] as any).id}
+        `);
+      }
+    } else if (existing.rows.length > 0) {
       await db.execute(sql`
         UPDATE carts
         SET user_id = ${safeUserId}, items = ${itemsStr}, updated_at = CURRENT_TIMESTAMP, is_deleted = ${isDeleted},
@@ -6306,12 +6324,10 @@ app.post('/api/cart', async (req: any, res: any) => {
     }
 
     try {
-      const safeEmail = (correoAviso && correoAviso !== 'undefined' && correoAviso.includes('@')) ? correoAviso : null;
-      const safeItems = Array.isArray(items) ? items.filter((it: any) => it && (it.id || it.product_id)) : [];
       // Si el cliente ya pagó esos artículos, el carrito que queda en su
       // navegador es el mismo que ya compró: no se apunta como «abandonado»
       // (si no, a las 24 h le llegaba un correo pidiéndole que lo comprara).
-      if (safeEmail && safeItems.length > 0 && await carritoYaComprado(safeEmail, safeItems)) {
+      if (carritoComprado) {
         await db.execute(sql`
           UPDATE cart_abandoned_emails
           SET recovered_at = COALESCE(recovered_at, NOW()),

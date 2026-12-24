@@ -20,7 +20,9 @@ export interface ArticuloCarrito {
 /** Un artículo comprado: id de producto y cantidad (varios pedidos juntos). */
 export interface ArticuloComprado {
   product_id: number | string;
-  quantity: number | string;
+  quantity?: number | string;
+  /** La SQL lo llama «qty»: se acepta cualquiera de los dos nombres. */
+  qty?: number | string;
 }
 
 const aEntero = (v: unknown): number => {
@@ -53,7 +55,8 @@ export function carritoCubierto(
   for (const c of comprados) {
     const id = aEntero(c?.product_id);
     if (id <= 0) continue;
-    porProducto.set(id, (porProducto.get(id) || 0) + aEntero(c?.quantity));
+    const cantidad = c?.quantity !== undefined ? c.quantity : c?.qty;
+    porProducto.set(id, (porProducto.get(id) || 0) + aEntero(cantidad));
   }
 
   for (const it of items) {
