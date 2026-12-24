@@ -7,6 +7,7 @@ import path from 'path';
 import PDFDocument from 'pdfkit';
 import { parseIntSafe, authenticateRequest } from '../utils.js';
 import { customerInvoicesEnabled } from '../lib/customer-invoices.js';
+import { trimEspacios } from '../lib/shipping-data.js';
 
 export const ordersRouter = Router();
 
@@ -34,7 +35,7 @@ export async function createInvoiceForOrder(orderId: number) {
   `);
   const items = itemsRes.rows as any[];
 
-  const shippingData = (() => { try { return JSON.parse(order.shipping_data || '{}'); } catch { return {}; } })();
+  const shippingData = trimEspacios((() => { try { return JSON.parse(order.shipping_data || '{}'); } catch { return {}; } })());
   const subtotal = order.subtotal || order.total || 0;
   const shippingCost = order.shipping_cost || 0;
   const discountAmount = order.discount_amount || 0;

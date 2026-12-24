@@ -3,6 +3,7 @@ import { pool } from '../db.js';
 import { getLiveStockLevel, getLiveStockValue, checkProductsInfo, createBihrOrder } from '../bihrService.js';
 import { syncBihrStock, lastBihrStockSync } from '../lib/bihr-stock-sync.js';
 import { requireAdmin } from '../utils.js';
+import { trimEspacios } from '../lib/shipping-data.js';
 import { requireAdminRole } from '../lib/agent-auth.js';
 import { syncDiscontinued, lastDiscontinuedSync } from '../lib/bihr-discontinued.js';
 
@@ -39,7 +40,8 @@ bihrRouter.post('/bihr/check-stock', requireAdmin, async (req: any, res: any) =>
 // POST /api/bihr/order
 bihrRouter.post('/bihr/order', requireAdmin, async (req: any, res: any) => {
   try {
-    const { orderId, items, shippingData } = req.body;
+    const { orderId, items } = req.body;
+    const shippingData = trimEspacios(req.body?.shippingData || {});
     const bihrOrder = await createBihrOrder({
       deliveryAddress: {
         firstName: shippingData?.firstName || '',

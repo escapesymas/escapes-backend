@@ -3,6 +3,7 @@ import 'dotenv/config';
 import './lib/staging-guard.js';
 import { isStaging, jobEnabled, scheduleJob, deferJob } from './lib/app-env.js';
 import { taxInTotal } from './lib/tax.js';
+import { trimEspacios } from './lib/shipping-data.js';
 import express from 'express';
 import fs from 'fs';
 import zlib from 'zlib';
@@ -2347,7 +2348,7 @@ async function createInvoiceForOrder(orderId: number) {
   `);
   const items = itemsRes.rows as any[];
 
-  const shippingData = (() => { try { return JSON.parse(order.shipping_data || '{}'); } catch { return {}; } })();
+  const shippingData = trimEspacios((() => { try { return JSON.parse(order.shipping_data || '{}'); } catch { return {}; } })());
   const subtotal = order.subtotal || order.total || 0;
   const shippingCost = order.shipping_cost || 0;
   const discountAmount = order.discount_amount || 0;
@@ -3846,7 +3847,7 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
           return res.status(400).json({ error: 'El pedido no tiene artículos' });
         }
 
-        const shippingData = order.shipping_data ? JSON.parse(order.shipping_data as string) : {};
+        const shippingData = trimEspacios(order.shipping_data ? JSON.parse(order.shipping_data as string) : {});
 
         const deliveryAddress = {
           firstName: shippingData.firstName || '',
@@ -5452,15 +5453,21 @@ const MIN_ORDER_MESSAGE = 'El importe mínimo para pagar es de 0,50 €. Añade 
 
 app.post('/api/orders/create', async (req: any, res: any) => {
   try {
-    const { cart, shippingData, paymentMethod, promoCode } = req.body;
+    const { cart, paymentMethod, promoCode } = req.body;
+    const shippingData = req.body?.shippingData;
     if (!Array.isArray(cart) || cart.length === 0) return res.status(400).json({ error: 'El carrito está vacío' });
     if (cart.length > 100) return res.status(400).json({ error: 'Demasiados productos en el carrito' });
     if (!shippingData) return res.status(400).json({ error: 'Faltan datos de envío' });
 
+    // Los datos de envío se limpian de espacios sueltos antes de guardarlos: al pegar
+    // o al teclear se cuela un espacio al final del NIF, de la ciudad o de la calle
+    // (el NIF, además, lo rechaza el proveedor de envíos).
+    const envio = trimEspacios(shippingData);
+
     // El pedido se asocia al usuario del JWT; los invitados quedan con user_id NULL.
     // Nunca se acepta userEmail/userId del body (permitía atribuir pedidos a otros).
     const dbUserId: number | null = req.user?.user_id ?? null;
-    const userEmail: string | undefined = req.user?.email || shippingData?.email;
+    const userEmail: string | undefined = req.user?.email || envio?.email;
 
     // Cantidades: enteros entre 1 y 99. Una cantidad negativa restaba su
     // precio del total y permitía pagar un pedido caro por céntimos.
@@ -5478,8 +5485,8 @@ app.post('/api/orders/create', async (req: any, res: any) => {
     // que /api/cart/quote muestra en el carrito), con el impuesto del destino.
     const quoteInput = {
       cart: cart.map((i: any) => ({ id: parseInt(i.id), quantity: parseInt(i.quantity) })),
-      country: shippingData.country || 'ES',
-      postcode: shippingData.postcode || shippingData.zipCode || '',
+      country: envio.country || 'ES',
+      postcode: envio.postcode || '',
       promoCode,
       // Descuentos pactados con un asesor del chat (solo para ese cliente).
       overrides: await proposalOverrides(req.body?.chatProposal, dbUserId),
@@ -5506,9 +5513,9 @@ app.post('/api/orders/create', async (req: any, res: any) => {
     const subtotalEur = subtotalCents / 100;
     const totalDiscountPercent = quote.discountPercent;
 
-    // Enriquecer shippingData con una traza financiera auditada de doble entrada
+    // Enriquecer los datos de envío con una traza financiera auditada de doble entrada
     const enrichedShippingData = {
-      ...shippingData,
+      ...envio,
       financials: {
         subtotal: subtotalEur,
         discountPercent: totalDiscountPercent,
