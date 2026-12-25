@@ -4030,6 +4030,14 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
             bihrStatus = peticion.status || '';
             cartId = peticion.cartId || cartId;
             mensaje = peticion.errorMessage || mensaje;
+            // Bihr a veces crea el carrito a medias y lo dice en el mensaje de
+            // error: «Cart [000014891212] created partially - [...]». Con ese
+            // código se puede leer el carrito y ver qué le falta.
+            const parcial = /Cart \[([0-9]+)\]/i.exec(mensaje || '');
+            if (!cartId && parcial) cartId = parcial[1];
+            if (peticion.status && /cancel|error|fail/i.test(peticion.status)) {
+              dropshippingStatus = 'error';
+            }
             if (peticion.orderId) {
               const datos = await getBihrV3Order(peticion.orderId).catch(() => null as any);
               const d = Array.isArray(datos) ? datos[0] : null;
