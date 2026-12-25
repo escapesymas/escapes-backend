@@ -223,6 +223,12 @@ export interface BihrOrderRequest {
   }>;
   customerOrderReference: string; // Tu identificador de pedido en PostgreSQL
   isDropshipping: boolean;
+  /**
+   * Convierte el carrito de Bihr en pedido al instante. Sin esto, Bihr solo
+   * deja un carrito pendiente (hay que activarlo con ellos: nota de Bihr de
+   * febrero de 2022, «Automatic Checkout for cart»).
+   */
+  automaticCheckout?: boolean;
 }
 
 /**
@@ -234,6 +240,39 @@ export async function createBihrOrder(orderData: BihrOrderRequest) {
   try {
     const token = await getBihrToken();
 
+    // Forma que espera la API v2.1 de Bihr (swagger de Bihr):
+    //   { Order: { CustomerReference, Lines: [{ ProductId, Quantity }], ... },
+    //     DropShippingAddress: { FirstName, LastName, Line1, Line2, ZipCode, Town, Country, Phone } }
+    // Antes se mandaba otro cuerpo (Items, DeliveryAddress, ShippingType) y Bihr
+    // respondía «The order field is required»: el envío a Bihr nunca funcionó.
+    const cuerpo: Record<string, unknown> = {
+      Order: {
+        // Referencia única entre carritos y pedidos (comprobación de Bihr de junio de 2026).
+        CustomerReference: orderData.customerOrderReference,
+        Lines: orderData.items.map((item) => ({
+          ProductId: item.productCode, // en Bihr es el número de parte
+          Quantity: item.quantity,
+        })),
+        DeliveryMode: 'Default',
+        // Sin esto Bihr solo crea un carrito; con esto lo convierte en pedido.
+        IsAutomaticCheckoutActivated: orderData.automaticCheckout !== false,
+      },
+    };
+    // Dropshipping: Bihr envía directamente al cliente final, a esta dirección.
+    if (orderData.isDropshipping) {
+      const d = orderData.deliveryAddress;
+      cuerpo.DropShippingAddress = {
+        FirstName: d.firstName,
+        LastName: d.lastName,
+        Line1: d.street,
+        Line2: d.companyName || '',
+        ZipCode: d.zipCode,
+        Town: d.city,
+        Country: d.countryCode,
+        Phone: d.phoneNumber,
+      };
+    }
+
     const response = await fetch(`${BIHR_API_BASE}/api/v2.1/Order/Creation`, {
       method: 'POST',
       headers: {
@@ -241,25 +280,7 @@ export async function createBihrOrder(orderData: BihrOrderRequest) {
         'Content-Type': 'application/json',
         'Accept': 'application/json'
       },
-      body: JSON.stringify({
-        DeliveryAddress: {
-          FirstName: orderData.deliveryAddress.firstName,
-          LastName: orderData.deliveryAddress.lastName,
-          CompanyName: orderData.deliveryAddress.companyName || '',
-          Street: orderData.deliveryAddress.street,
-          ZipCode: orderData.deliveryAddress.zipCode,
-          City: orderData.deliveryAddress.city,
-          CountryCode: orderData.deliveryAddress.countryCode,
-          PhoneNumber: orderData.deliveryAddress.phoneNumber,
-          Email: orderData.deliveryAddress.email
-        },
-        Items: orderData.items.map(item => ({
-          ProductCode: item.productCode,
-          Quantity: item.quantity
-        })),
-        CustomerOrderReference: orderData.customerOrderReference,
-        ShippingType: orderData.isDropshipping ? 'Dropshipping' : 'Standard'
-      })
+      body: JSON.stringify(cuerpo)
     });
 
     if (!response.ok) {
@@ -275,26 +296,39 @@ export async function createBihrOrder(orderData: BihrOrderRequest) {
 }
 
 /**
- * Consulta el estado y tracking de un pedido en Bihr usando su ticketId o referencia
+ * Estado y datos de un pedido en Bihr a partir del ticket de la creación.
+ *
+ * Las rutas que existen en la API v2.1 son «Order/GenerationStatus» (cómo va la
+ * generación) y «Order/Data» (el pedido: líneas, precios, paquetes y tracking).
+ * Antes se consultaba «Order/Status», que no existe: devolvía 404.
  */
 export async function getBihrOrderStatus(ticketId: string) {
   try {
     const token = await getBihrToken();
+    const cab = { 'Authorization': `Bearer ${token}`, 'Accept': 'application/json' };
 
-    const response = await fetch(`${BIHR_API_BASE}/api/v2.1/Order/Status?ticketId=${encodeURIComponent(ticketId)}`, {
+    const statusRes = await fetch(`${BIHR_API_BASE}/api/v2.1/Order/GenerationStatus?ticketId=${encodeURIComponent(ticketId)}`, {
       method: 'GET',
-      headers: {
-        'Authorization': `Bearer ${token}`,
-        'Accept': 'application/json'
-      }
+      headers: cab,
     });
+    if (!statusRes.ok) {
+      const errBody = await statusRes.text();
+      throw new Error(`Error en Bihr GenerationStatus (${statusRes.status}): ${errBody}`);
+    }
+    const status = await statusRes.json();
 
-    if (!response.ok) {
-      const errBody = await response.text();
-      throw new Error(`Error en Bihr Order Status (${response.status}): ${errBody}`);
+    // Los datos del pedido: si todavía no está, no hay nada que enseñar.
+    let data: any = null;
+    const dataRes = await fetch(`${BIHR_API_BASE}/api/v2.1/Order/Data?orderId=${encodeURIComponent(ticketId)}`, {
+      method: 'GET',
+      headers: cab,
+    });
+    if (dataRes.ok && dataRes.status !== 204) {
+      const txt = await dataRes.text();
+      if (txt.trim()) { try { data = JSON.parse(txt); } catch { data = null; } }
     }
 
-    return await response.json();
+    return { ...status, data };
   } catch (error) {
     console.error('[BIHR SERVICE]: Error al consultar pedido en Bihr:', error);
     throw error;

@@ -3923,17 +3923,26 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
           const { getBihrOrderStatus } = await import('./bihrService.js');
           const statusData = await getBihrOrderStatus(order.bihr_ticket_id);
           
-          const bihrStatus = (statusData.status || statusData.Status || '').toLowerCase();
-          
+          // La API v2.1 devuelve «RequestStatus» (cómo va la generación) y los
+          // datos del pedido con sus entregas («DeliveryOrders»), de donde sale
+          // el tracking. Antes se leía «status» y «trackingNumber», campos que
+          // esa API no tiene: el botón nunca pudo mostrar el estado real.
+          const bihrStatus = String(statusData.RequestStatus || statusData.requestStatus || '').toLowerCase();
+          const datos = statusData.data || null;
+          const entrega = datos?.DeliveryOrders?.[0] || datos?.deliveryOrders?.[0] || null;
+
           let dropshippingStatus = 'pending_bihr';
-          if (bihrStatus === 'shipped') {
+          if (bihrStatus.includes('error') || bihrStatus.includes('fail')) {
+            dropshippingStatus = 'error';
+          } else if (entrega?.DispatchDate) {
             dropshippingStatus = 'shipped';
-          } else if (bihrStatus === 'cancelled' || bihrStatus === 'canceled') {
-            dropshippingStatus = 'cancelled';
+          } else if (bihrStatus && !bihrStatus.includes('running')) {
+            // La generación ha terminado: el pedido ya está en Bihr, pendiente de envío.
+            dropshippingStatus = 'ordered';
           }
 
-          const trackingNumber = statusData.trackingNumber || statusData.TrackingNumber || order.tracking_number || null;
-          const trackingUrl = statusData.trackingUrl || statusData.TrackingUrl || order.tracking_url || null;
+          const trackingNumber = entrega?.TransporterId || entrega?.transporterId || order.tracking_number || null;
+          const trackingUrl = order.tracking_url || null;
           
           await db.execute(sql`
             UPDATE orders
