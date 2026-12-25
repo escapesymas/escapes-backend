@@ -3264,6 +3264,7 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
             bihrDeliveryCost: order.bihr_delivery_cost,
             bihrTotal: order.bihr_total,
             bihrDropshippingOk: order.bihr_dropshipping_ok,
+            bihrDeliveryModeOk: order.bihr_delivery_mode_ok,
             bihrMessage: order.bihr_message,
             dropshippingStatus: order.dropshipping_status || 'not_sent',
             trackingNumber: order.tracking_number,
@@ -3332,6 +3333,7 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
             bihrDeliveryCost: order.bihr_delivery_cost,
             bihrTotal: order.bihr_total,
             bihrDropshippingOk: order.bihr_dropshipping_ok,
+            bihrDeliveryModeOk: order.bihr_delivery_mode_ok,
             bihrMessage: order.bihr_message,
             dropshippingStatus: order.dropshipping_status || 'not_sent',
             trackingNumber: order.tracking_number,
@@ -4000,6 +4002,11 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
           const modoEntrega = carrito?.deliveryModePerShippingPoint
             ? JSON.stringify(carrito.deliveryModePerShippingPoint)
             : null;
+          // Sin modo de entrega Bihr no sabe cómo enviar: no se puede confirmar.
+          const modoEntregaOk = Boolean(
+            carrito?.deliveryModePerShippingPoint
+            && Object.keys(carrito.deliveryModePerShippingPoint).length > 0
+          );
           const lineas = (carrito?.entries || []).map((e: any) => ({
             partNumber: e.partNumber, quantity: e.quantity,
             totalPrice: e.totalPrice?.value ?? e.totalPrice ?? null,
@@ -4013,13 +4020,18 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
               (puntoEnvio ? ` · punto de envío ${puntoEnvio}` : '') +
               (!modoEntrega || modoEntrega === '{}' ? ' · SIN modo de entrega' : '');
 
+          // Estado del pedido: carrito borrado o sin modo de entrega = error de Bihr.
+          const nuevoEstado = !existe || !modoEntregaOk ? 'error' : 'pending_bihr';
+
           await db.execute(sql`
             UPDATE orders
             SET bihr_cart_id = ${existe ? (carrito?.code || cartId) : (cartId || null)},
                 bihr_cart_status = ${existe ? (carrito?.status || estado || null) : 'borrado'},
                 bihr_delivery_cost = ${deliveryCost},
                 bihr_total = ${total},
-                bihr_message = ${mensaje}
+                bihr_message = ${mensaje},
+                bihr_delivery_mode_ok = ${existe && modoEntregaOk},
+                dropshipping_status = ${nuevoEstado}
             WHERE id = ${orderIdInt}
           `);
 
@@ -4033,9 +4045,11 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
             total,
             puntoEnvio,
             modoEntrega,
+            modoEntregaOk,
             lineas,
             mensaje,
             resumen,
+            dropshippingStatus: nuevoEstado,
           });
         } catch (e: any) {
           console.error('[BIHR CART CHECK ERROR]:', e);
