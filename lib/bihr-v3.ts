@@ -1,0 +1,200 @@
+/**
+ * API v3 de Bihr (api.bihr.net), la actual desde septiembre de 2026.
+ *
+ * La v2.1 (la que usábamos) solo dejaba carritos: no había forma de elegir el
+ * envío ni de convertir el carrito en pedido sin que Bihr activase el «checkout
+ * automático» en nuestra cuenta. La v3 lo hace explícito:
+ *
+ *   1. POST   /api/v3/Orders/CartRequest      → crea el carrito (dirección del cliente final)
+ *   2. GET    /api/v3/Orders/CartRequest/{id}  → estado de la petición (y su cartId)
+ *   3. GET    /api/v3/Orders/Carts/{cartId}    → el carrito: precio, coste de envío y puntos de envío
+ *   4. PATCH  /api/v3/Orders/Carts/{id}        → se ajusta el carrito (modo de envío)
+ *   5. POST   /api/v3/Orders/OrderRequest      → convierte el carrito en pedido (esto ya es la compra)
+ *   6. GET    /api/v3/Orders/{orderId}         → el pedido
+ *
+ * Además, `POST /api/v3/Products/Details` dice si una referencia se puede
+ * entregar directamente al cliente final (`isDropShippingAllowed`), cosa que el
+ * catálogo v2.1 no decía bien.
+ */
+import { isStaging } from './app-env.js';
+
+const BIHR_API_BASE = process.env.BIHR_API_BASE || 'https://api.bihr.net';
+const BIHR_USERNAME = process.env.BIHR_USERNAME || '';
+const BIHR_MACKEY = process.env.BIHR_MACKEY || '';
+
+/** Dirección del cliente final (para el dropshipping). */
+export interface BihrAddress {
+  firstName: string;
+  lastName: string;
+  line1: string;
+  line2?: string;
+  zipCode: string;
+  town: string;
+  country: string;
+  phone: string;
+}
+
+/** Una línea del carrito. */
+export interface BihrCartEntry {
+  partNumber: string;
+  quantity: number;
+}
+
+export interface BihrCartRequest {
+  /** Nuestra referencia del pedido (tiene que ser única). */
+  customerReference: string;
+  entries: BihrCartEntry[];
+  /** 'Default' | 'Fastest' | 'Cheapest'. */
+  deliveryMode?: 'Default' | 'Fastest' | 'Cheapest';
+  /** Dirección del cliente final: con esto Bihr entrega directamente a casa del cliente. */
+  dropShippingAddress?: BihrAddress;
+}
+
+export interface BihrRequestState {
+  id: string;
+  status: string;
+  link?: string;
+  cartId?: string;
+  orderId?: string;
+  errorMessage?: string;
+}
+
+export interface BihrCart {
+  type?: string;
+  code?: string;
+  status?: string;
+  customerReference?: string;
+  deliveryAddress?: BihrAddress;
+  entries?: Array<{ partNumber?: string; quantity?: number; basePrice?: { value?: number }; totalPrice?: { value?: number } }>;
+  /** Coste del envío en céntimos (lo que Bihr nos cobra por enviar). */
+  deliveryCost?: number;
+  totalPrice?: number;
+  entriesPerShippingPoint?: Record<string, unknown>;
+  deliveryModePerShippingPoint?: Record<string, unknown>;
+}
+
+let cachedToken = '';
+let tokenExpiry = 0;
+
+/** Token de acceso a la API v3 (el mismo usuario y contraseña que la v2.1). */
+export async function getBihrV3Token(): Promise<string> {
+  const ahora = Date.now();
+  if (cachedToken && ahora < tokenExpiry - 120000) return cachedToken;
+
+  const form = new URLSearchParams();
+  form.append('UserName', BIHR_USERNAME);
+  form.append('PassWord', BIHR_MACKEY);
+
+  const res = await fetch(`${BIHR_API_BASE}/api/v3/Authentication/Token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: form.toString(),
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!res.ok) {
+    throw new Error(`Bihr v3: no se pudo iniciar sesión (${res.status}): ${(await res.text()).slice(0, 300)}`);
+  }
+  const j: any = await res.json().catch(() => ({}));
+  const token = j.token || j.Token || j.bearerToken || j.access_token || j.accessToken;
+  if (!token) throw new Error('Bihr v3: la respuesta no trae token de acceso');
+  cachedToken = token;
+  tokenExpiry = ahora + 45 * 60 * 1000; // la v2.1 dura 60 min; se renueva antes
+  return token;
+}
+
+async function v3<T>(ruta: string, init: RequestInit = {}): Promise<T> {
+  const token = await getBihrV3Token();
+  const res = await fetch(`${BIHR_API_BASE}${ruta}`, {
+    ...init,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...(init.headers || {}),
+    },
+    signal: AbortSignal.timeout(60000),
+  });
+  const texto = await res.text();
+  if (!res.ok) {
+    throw new Error(`Bihr v3 ${ruta} (${res.status}): ${texto.slice(0, 600)}`);
+  }
+  if (!texto.trim()) return null as unknown as T;
+  try {
+    return JSON.parse(texto) as T;
+  } catch {
+    return null as unknown as T;
+  }
+}
+
+/**
+ * Paso 1: crear el carrito con la dirección del cliente final.
+ * En pruebas nunca se habla con Bihr (sería una compra real).
+ */
+export async function createBihrV3Cart(criteria: BihrCartRequest): Promise<BihrRequestState> {
+  if (isStaging()) throw new Error('Entorno de pruebas: no se crean carritos reales en Bihr');
+  const cuerpo: Record<string, unknown> = {
+    customerReference: criteria.customerReference,
+    entries: criteria.entries.map((e) => ({ partNumber: e.partNumber, quantity: e.quantity })),
+    deliveryMode: criteria.deliveryMode || 'Default',
+  };
+  if (criteria.dropShippingAddress) {
+    const d = criteria.dropShippingAddress;
+    cuerpo.dropShippingAddress = {
+      firstName: d.firstName, lastName: d.lastName, line1: d.line1, line2: d.line2 || '',
+      zipCode: d.zipCode, town: d.town, country: d.country, phone: d.phone,
+    };
+  }
+  return await v3<BihrRequestState>('/api/v3/Orders/CartRequest', {
+    method: 'POST',
+    body: JSON.stringify(cuerpo),
+  });
+}
+
+/** Paso 2: estado de la petición (si ya tiene cartId u orderId). */
+export async function getBihrV3Request(requestId: string): Promise<BihrRequestState> {
+  return await v3<BihrRequestState>(`/api/v3/Orders/CartRequest/${encodeURIComponent(requestId)}`);
+}
+
+/** Paso 3: el carrito con sus precios y el coste de envío. */
+export async function getBihrV3Cart(cartId: string): Promise<BihrCart> {
+  return await v3<BihrCart>(`/api/v3/Orders/Carts/${encodeURIComponent(cartId)}`);
+}
+
+/** Paso 4: ajustar el carrito (por ejemplo, el modo de entrega). */
+export async function patchBihrV3Cart(requestId: string, cambios: Record<string, unknown>): Promise<BihrRequestState> {
+  return await v3<BihrRequestState>(`/api/v3/Orders/Carts/${encodeURIComponent(requestId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(cambios),
+  });
+}
+
+/**
+ * Paso 5: convertir el carrito en pedido. Esto YA es la compra: a partir de
+ * aquí Bihr cobra y envía.
+ */
+export async function createBihrV3Order(requestId: string): Promise<BihrRequestState> {
+  if (isStaging()) throw new Error('Entorno de pruebas: no se crean pedidos reales en Bihr');
+  return await v3<BihrRequestState>('/api/v3/Orders/OrderRequest', {
+    method: 'POST',
+    body: JSON.stringify({ requestId }),
+  });
+}
+
+/** Paso 6: el pedido (líneas, precios, entregas y tracking). */
+export async function getBihrV3Order(orderId: string): Promise<BihrCart[]> {
+  return await v3<BihrCart[]>(`/api/v3/Orders/${encodeURIComponent(orderId)}`);
+}
+
+/** Qué dice Bihr de una referencia: ¿se puede entregar directamente al cliente? */
+export async function getBihrV3ProductDetails(partNumbers: string[]): Promise<Array<Record<string, any>>> {
+  if (!partNumbers.length) return [];
+  const j: any = await v3<any>('/api/v3/Products/Details', {
+    method: 'POST',
+    body: JSON.stringify({
+      productCriteria: partNumbers.map((partNumber) => ({ partNumber })),
+      language: 'en',
+    }),
+  });
+  const lista = j?.products || j?.items || j?.data || (Array.isArray(j) ? j : []);
+  return Array.isArray(lista) ? lista : [];
+}

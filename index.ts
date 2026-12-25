@@ -3257,6 +3257,14 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
             createdAt: order.created_at,
             items: itemsRes.rows,
             bihrTicketId: order.bihr_ticket_id,
+            bihrRequestId: order.bihr_request_id,
+            bihrCartId: order.bihr_cart_id,
+            bihrCartStatus: order.bihr_cart_status,
+            bihrOrderId: order.bihr_order_id,
+            bihrDeliveryCost: order.bihr_delivery_cost,
+            bihrTotal: order.bihr_total,
+            bihrDropshippingOk: order.bihr_dropshipping_ok,
+            bihrMessage: order.bihr_message,
             dropshippingStatus: order.dropshipping_status || 'not_sent',
             trackingNumber: order.tracking_number,
             trackingUrl: order.tracking_url,
@@ -3317,6 +3325,14 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
             createdAt: order.created_at,
             items: itemsRes.rows,
             bihrTicketId: order.bihr_ticket_id,
+            bihrRequestId: order.bihr_request_id,
+            bihrCartId: order.bihr_cart_id,
+            bihrCartStatus: order.bihr_cart_status,
+            bihrOrderId: order.bihr_order_id,
+            bihrDeliveryCost: order.bihr_delivery_cost,
+            bihrTotal: order.bihr_total,
+            bihrDropshippingOk: order.bihr_dropshipping_ok,
+            bihrMessage: order.bihr_message,
             dropshippingStatus: order.dropshipping_status || 'not_sent',
             trackingNumber: order.tracking_number,
             trackingUrl: order.tracking_url,
@@ -3838,8 +3854,11 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
         }
         const order = orderRes.rows[0] as any;
 
+        // La referencia de Bihr es «part_number» (p. ej. 1080631), no nuestro
+        // sku (el código del fabricante, p. ej. 010465): mandando el sku, Bihr no
+        // encontraba la referencia y el carrito se quedaba sin envío.
         const itemsRes = await db.execute(sql`
-          SELECT oi.*, p.sku
+          SELECT oi.*, p.sku, p.part_number
           FROM order_items oi
           LEFT JOIN products p ON oi.product_id = p.id
           WHERE oi.order_id = ${orderIdInt}
@@ -3865,43 +3884,116 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
         };
 
         const items = itemsRes.rows.map((item: any) => ({
-          productCode: item.sku,
+          productCode: item.part_number || item.sku,
           quantity: item.quantity,
         }));
 
+        // ¿Bihr puede entregar esta referencia directamente al cliente?
+        // (en la v3 se llama isDropShippingAllowed; el catálogo v2.1 no lo decía bien)
+        let dropeable = false;
         try {
-          const { createBihrOrder } = await import('./bihrService.js');
-          const bihrResponse = await createBihrOrder({
-            deliveryAddress,
-            items,
-            customerOrderReference: `order_${order.id}`,
-            isDropshipping: true
+          const { getBihrV3ProductDetails } = await import('./lib/bihr-v3.js');
+          const detalles = await getBihrV3ProductDetails(items.map((i: any) => i.productCode));
+          dropeable = detalles.length > 0 && detalles.every((d: any) => d.isDropShippingAllowed === true);
+        } catch (detErr: any) {
+          console.error('[BIHR DROPSHIP CHECK ERROR]:', detErr.message);
+        }
+
+        try {
+          const { createBihrV3Cart } = await import('./lib/bihr-v3.js');
+          const peticion = await createBihrV3Cart({
+            customerReference: `order_${order.id}`,
+            entries: items.map((it: any) => ({ partNumber: it.productCode, quantity: it.quantity })),
+            deliveryMode: 'Default',
+            // Con esta dirección, Bihr entrega directamente al cliente final.
+            dropShippingAddress: {
+              firstName: deliveryAddress.firstName,
+              lastName: deliveryAddress.lastName,
+              line1: deliveryAddress.street,
+              line2: deliveryAddress.companyName || '',
+              zipCode: deliveryAddress.zipCode,
+              town: deliveryAddress.city,
+              country: deliveryAddress.countryCode,
+              phone: deliveryAddress.phoneNumber,
+            },
           });
 
-          const ticketId = bihrResponse.ticketId || bihrResponse.TicketId || bihrResponse.ticket_id || '';
-          
+          const requestId = peticion.id || '';
+          const cartId = peticion.cartId || '';
+          const estado = peticion.status || 'unknown';
+
           await db.execute(sql`
             UPDATE orders
-            SET bihr_ticket_id = ${ticketId},
+            SET bihr_request_id = ${requestId || null},
+                bihr_cart_id = ${cartId || null},
+                bihr_cart_status = ${estado},
+                bihr_dropshipping_ok = ${dropeable},
+                bihr_message = ${peticion.errorMessage || null},
                 dropshipping_status = 'pending_bihr'
             WHERE id = ${orderIdInt}
           `);
 
-          // Disparar Notificación Push para el Admin sobre estado de dropshipping
+          // Notificación push al administrador sobre el estado del dropshipping.
           try {
             const { notifyDropshippingStatus } = await import('./pushService.js');
-            await notifyDropshippingStatus({
-              orderId: orderIdInt,
-              status: 'pending_bihr'
-            });
+            await notifyDropshippingStatus({ orderId: orderIdInt, status: 'pending_bihr' });
           } catch (pushErr: any) {
             console.error('[DROPSHIPPING PUSH ERROR]:', pushErr.message);
           }
 
-          return res.json({ success: true, ticketId });
+          return res.json({
+            success: true,
+            requestId,
+            cartId,
+            status: estado,
+            dropshippingAllowed: dropeable,
+            message: peticion.errorMessage || null,
+          });
         } catch (e: any) {
           console.error('[DROPSHIPPING SEND ERROR]:', e);
+          await db.execute(sql`
+            UPDATE orders SET bihr_message = ${String(e.message || e).slice(0, 500)} WHERE id = ${orderIdInt}
+          `);
           return res.status(500).json({ error: e.message || 'Error al enviar pedido a Bihr' });
+        }
+      }
+
+      // Convertir el carrito de Bihr en pedido. Esto YA es la compra: Bihr cobra
+      // y entrega. Lo pulsa el administrador en el panel, a mano.
+      case 'confirm-bihr-order': {
+        if (req.method !== 'POST') return res.status(405).end();
+        const { orderId } = req.body;
+        if (!orderId) return res.status(400).json({ error: 'Falta orderId' });
+        const orderIdInt = parseInt(orderId);
+        const orderRes = await db.execute(sql`SELECT * FROM orders WHERE id = ${orderIdInt}`);
+        if (orderRes.rows.length === 0) return res.status(404).json({ error: 'Pedido no encontrado' });
+        const order = orderRes.rows[0] as any;
+        if (!order.bihr_request_id) {
+          return res.status(400).json({ error: 'Este pedido no tiene carrito en Bihr: envíalo antes a Bihr' });
+        }
+        if (order.bihr_order_id) {
+          return res.json({ success: true, orderId: order.bihr_order_id, yaConfirmado: true });
+        }
+
+        try {
+          const { createBihrV3Order } = await import('./lib/bihr-v3.js');
+          const peticion = await createBihrV3Order(order.bihr_request_id);
+          const bihrOrderId = peticion.orderId || '';
+          await db.execute(sql`
+            UPDATE orders
+            SET bihr_order_id = ${bihrOrderId || null},
+                bihr_cart_status = ${peticion.status || 'unknown'},
+                bihr_message = ${peticion.errorMessage || null},
+                dropshipping_status = 'ordered'
+            WHERE id = ${orderIdInt}
+          `);
+          return res.json({ success: true, orderId: bihrOrderId, status: peticion.status, message: peticion.errorMessage || null });
+        } catch (e: any) {
+          console.error('[BIHR CONFIRM ERROR]:', e);
+          await db.execute(sql`
+            UPDATE orders SET bihr_message = ${String(e.message || e).slice(0, 500)} WHERE id = ${orderIdInt}
+          `);
+          return res.status(500).json({ error: e.message || 'Error al confirmar el pedido en Bihr' });
         }
       }
 
@@ -3920,44 +4012,79 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
         }
 
         try {
-          const { getBihrOrderStatus } = await import('./bihrService.js');
-          const statusData = await getBihrOrderStatus(order.bihr_ticket_id);
-          
-          // La API v2.1 devuelve «RequestStatus» (cómo va la generación) y los
-          // datos del pedido con sus entregas («DeliveryOrders»), de donde sale
-          // el tracking. Antes se leía «status» y «trackingNumber», campos que
-          // esa API no tiene: el botón nunca pudo mostrar el estado real.
-          const bihrStatus = String(statusData.RequestStatus || statusData.requestStatus || '').toLowerCase();
-          const datos = statusData.data || null;
-          const entrega = datos?.DeliveryOrders?.[0] || datos?.deliveryOrders?.[0] || null;
+          // Con la v3: si ya hay pedido, se consulta el pedido; si no, el carrito.
+          const { getBihrV3Request, getBihrV3Cart, getBihrV3Order } = await import('./lib/bihr-v3.js');
 
-          let dropshippingStatus = 'pending_bihr';
-          if (bihrStatus.includes('error') || bihrStatus.includes('fail')) {
-            dropshippingStatus = 'error';
-          } else if (entrega?.DispatchDate) {
-            dropshippingStatus = 'shipped';
-          } else if (bihrStatus && !bihrStatus.includes('running')) {
-            // La generación ha terminado: el pedido ya está en Bihr, pendiente de envío.
-            dropshippingStatus = 'ordered';
+          let bihrStatus = '';
+          let cartId = order.bihr_cart_id || '';
+          let deliveryCost: number | null = order.bihr_delivery_cost ?? null;
+          let totalBihr: number | null = order.bihr_total ?? null;
+          let cartStatus = order.bihr_cart_status || '';
+          let mensaje = order.bihr_message || null;
+          let trackingNumber = order.tracking_number || null;
+          let trackingUrl = order.tracking_url || null;
+          let dropshippingStatus = order.dropshipping_status || 'pending_bihr';
+
+          if (order.bihr_request_id) {
+            const peticion = await getBihrV3Request(order.bihr_request_id);
+            bihrStatus = peticion.status || '';
+            cartId = peticion.cartId || cartId;
+            mensaje = peticion.errorMessage || mensaje;
+            if (peticion.orderId) {
+              const datos = await getBihrV3Order(peticion.orderId).catch(() => null as any);
+              const d = Array.isArray(datos) ? datos[0] : null;
+              if (d) {
+                deliveryCost = d.deliveryCost ?? deliveryCost;
+                totalBihr = d.totalPrice ?? totalBihr;
+                const entrega = (d.deliveryOrders || [])[0] || null;
+                if (entrega) {
+                  trackingNumber = entrega.transporterId || trackingNumber;
+                  if (entrega.dispatchDate) dropshippingStatus = 'shipped';
+                }
+              }
+            } else if (cartId) {
+              // El carrito: aquí se ve lo que Bihr cobra por el envío.
+              const carrito = await getBihrV3Cart(cartId).catch(() => null as any);
+              if (carrito) {
+                deliveryCost = carrito.deliveryCost ?? deliveryCost;
+                totalBihr = carrito.totalPrice ?? totalBihr;
+                cartStatus = carrito.status || cartStatus;
+                if (carrito.deliveryOrders && carrito.deliveryOrders.length) dropshippingStatus = 'ordered';
+              }
+            }
+          } else if (order.bihr_ticket_id) {
+            // Pedidos antiguos, creados con la v2.1.
+            const { getBihrOrderStatus } = await import('./bihrService.js');
+            const statusData = await getBihrOrderStatus(order.bihr_ticket_id);
+            bihrStatus = String(statusData.RequestStatus || statusData.requestStatus || '');
           }
 
-          const trackingNumber = entrega?.TransporterId || entrega?.transporterId || order.tracking_number || null;
-          const trackingUrl = order.tracking_url || null;
-          
+          if (bihrStatus && /error|fail/i.test(bihrStatus)) dropshippingStatus = 'error';
+
           await db.execute(sql`
             UPDATE orders
             SET dropshipping_status = ${dropshippingStatus},
+                bihr_cart_id = ${cartId || null},
+                bihr_cart_status = ${bihrStatus || cartStatus || null},
+                bihr_delivery_cost = ${deliveryCost},
+                bihr_total = ${totalBihr},
+                bihr_message = ${mensaje},
                 tracking_number = ${trackingNumber},
                 tracking_url = ${trackingUrl}
             WHERE id = ${orderIdInt}
           `);
 
-          return res.json({ 
-            success: true, 
-            dropshippingStatus, 
-            trackingNumber, 
-            trackingUrl, 
-            bihrRaw: statusData 
+          return res.json({
+            success: true,
+            dropshippingStatus,
+            bihrStatus,
+            cartId,
+            cartStatus,
+            deliveryCost,
+            totalBihr,
+            message: mensaje,
+            trackingNumber,
+            trackingUrl,
           });
         } catch (e: any) {
           console.error('[QUERY DROPSHIPPING STATUS ERROR]:', e);
