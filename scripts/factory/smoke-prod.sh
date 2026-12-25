@@ -159,7 +159,15 @@ body "$TIENDA/api/catalog/sitemap-count" | grep -q '"total"' && ok "la tienda ll
 
 echo "· panel y asesores"
 for u in "$ADMIN" "$ASESORES"; do
-  H="$(code "$u/")"; B="$(body "$u/")"
+  # Recién desplegado, el contenedor del panel tarda unos segundos en arrancar:
+  # se reintenta antes de darlo por caído (25/12/2026: un 502 transitorio dio un
+  # falso REVISAR justo después de un despliegue correcto).
+  H=""; B=""
+  for intento in 1 2 3 4 5; do
+    H="$(code "$u/")"; B="$(body "$u/")"
+    [[ "$H" == 200 && "$B" == *'id="root"'* ]] && break
+    sleep 4
+  done
   [[ "$H" == 200 && "$B" == *'id="root"'* ]] && ok "$u responde y carga la aplicación" || bad "$u no responde bien (HTTP $H)"
 done
 
