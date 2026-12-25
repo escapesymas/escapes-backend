@@ -3958,6 +3958,91 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
         }
       }
 
+      // Verificar el carrito en Bihr: si sigue existiendo, cuánto cuesta el
+      // envío y qué le falta. También sirve cuando se ha borrado en Bihr.
+      case 'check-bihr-cart': {
+        const { orderId } = req.query as any;
+        if (!orderId) return res.status(400).json({ error: 'Falta orderId' });
+        const orderIdInt = parseInt(orderId);
+        const orderRes = await db.execute(sql`SELECT * FROM orders WHERE id = ${orderIdInt}`);
+        if (orderRes.rows.length === 0) return res.status(404).json({ error: 'Pedido no encontrado' });
+        const order = orderRes.rows[0] as any;
+        if (!order.bihr_request_id && !order.bihr_cart_id) {
+          return res.json({ success: true, existe: false, motivo: 'Este pedido aún no se ha enviado a Bihr' });
+        }
+
+        try {
+          const { getBihrV3Request, getBihrV3CartSafe } = await import('./lib/bihr-v3.js');
+
+          let estado = '';
+          let mensaje: string | null = null;
+          let cartId = order.bihr_cart_id || '';
+
+          if (order.bihr_request_id) {
+            const peticion = await getBihrV3Request(order.bihr_request_id).catch(() => null as any);
+            if (peticion) {
+              estado = peticion.status || '';
+              mensaje = peticion.errorMessage || null;
+              cartId = peticion.cartId || cartId;
+              const parcial = /Cart \[([0-9]+)\]/i.exec(mensaje || '');
+              if (!cartId && parcial) cartId = parcial[1];
+            }
+          }
+
+          const carrito = cartId ? await getBihrV3CartSafe(cartId) : null;
+          const existe = Boolean(carrito);
+
+          const deliveryCost = carrito?.deliveryCost ?? null;
+          const total = carrito?.totalPrice ?? null;
+          const puntoEnvio = carrito?.entriesPerShippingPoint
+            ? Object.keys(carrito.entriesPerShippingPoint).join(', ')
+            : null;
+          const modoEntrega = carrito?.deliveryModePerShippingPoint
+            ? JSON.stringify(carrito.deliveryModePerShippingPoint)
+            : null;
+          const lineas = (carrito?.entries || []).map((e: any) => ({
+            partNumber: e.partNumber, quantity: e.quantity,
+            totalPrice: e.totalPrice?.value ?? e.totalPrice ?? null,
+          }));
+
+          const resumen = !existe
+            ? (cartId ? `El carrito ${cartId} ya no existe en Bihr` : 'Bihr no ha creado ningún carrito para este pedido')
+            : `Carrito ${carrito?.code || cartId}: ${carrito?.status || 'sin estado'}` +
+              (typeof deliveryCost === 'number' ? ` · envío ${(deliveryCost / 100).toFixed(2).replace('.', ',')} €` : '') +
+              (typeof total === 'number' ? ` · total ${(total / 100).toFixed(2).replace('.', ',')} €` : '') +
+              (puntoEnvio ? ` · punto de envío ${puntoEnvio}` : '') +
+              (!modoEntrega || modoEntrega === '{}' ? ' · SIN modo de entrega' : '');
+
+          await db.execute(sql`
+            UPDATE orders
+            SET bihr_cart_id = ${existe ? (carrito?.code || cartId) : (cartId || null)},
+                bihr_cart_status = ${existe ? (carrito?.status || estado || null) : 'borrado'},
+                bihr_delivery_cost = ${deliveryCost},
+                bihr_total = ${total},
+                bihr_message = ${mensaje}
+            WHERE id = ${orderIdInt}
+          `);
+
+          return res.json({
+            success: true,
+            existe,
+            cartId: carrito?.code || cartId || null,
+            estado: estado || null,
+            status: carrito?.status || null,
+            deliveryCost,
+            total,
+            puntoEnvio,
+            modoEntrega,
+            lineas,
+            mensaje,
+            resumen,
+          });
+        } catch (e: any) {
+          console.error('[BIHR CART CHECK ERROR]:', e);
+          return res.status(500).json({ error: e.message || 'Error al verificar el carrito en Bihr' });
+        }
+      }
+
       // Convertir el carrito de Bihr en pedido. Esto YA es la compra: Bihr cobra
       // y entrega. Lo pulsa el administrador en el panel, a mano.
       case 'confirm-bihr-order': {

@@ -160,6 +160,19 @@ export async function getBihrV3Cart(cartId: string): Promise<BihrCart> {
   return await v3<BihrCart>(`/api/v3/Orders/Carts/${encodeURIComponent(cartId)}`);
 }
 
+/**
+ * Igual que getBihrV3Cart, pero si el carrito no existe devuelve null en vez
+ * de fallar (Bihr responde 404 o 500 con «Cart ID [...] not found»).
+ */
+export async function getBihrV3CartSafe(cartId: string): Promise<BihrCart | null> {
+  try {
+    const carrito = await getBihrV3Cart(cartId);
+    return carrito && (carrito.code || carrito.status) ? carrito : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Paso 4: ajustar el carrito (por ejemplo, el modo de entrega). */
 export async function patchBihrV3Cart(requestId: string, cambios: Record<string, unknown>): Promise<BihrRequestState> {
   return await v3<BihrRequestState>(`/api/v3/Orders/Carts/${encodeURIComponent(requestId)}`, {
