@@ -21,8 +21,9 @@ vi.mock('../db.js', () => ({
 
 import { getCustomerCoupons } from './customer-coupons.js';
 
-const AYER = '2026-12-18T10:00:00.000Z';
-const DENTRO_DE_UN_AÑO = '2026-12-25T10:00:00.000Z';
+// Fechas relativas a ahora: con fechas fijas el test caducaba solo (25/12/2026).
+const HACE_UN_DIA = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+const DENTRO_DE_UN_AÑO = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
 
 describe('getCustomerCoupons', () => {
   it('cliente sin nada: ni cupón en el carrito ni historial', async () => {
@@ -49,7 +50,7 @@ describe('getCustomerCoupons', () => {
   it('un cupón caducado o ya usado se avisa, pero no se esconde', async () => {
     db.cart = [{ promo_code: 'VUELVE5-AB12CD' }];
     db.abandoned = []; db.orders = [];
-    db.coupons = [{ code: 'VUELVE5-AB12CD', type: 'percent', value: 5, active: 1, expires_at: AYER, max_uses: 1, times_used: 0 }];
+    db.coupons = [{ code: 'VUELVE5-AB12CD', type: 'percent', value: 5, active: 1, expires_at: HACE_UN_DIA, max_uses: 1, times_used: 0 }];
     const c = await getCustomerCoupons(7);
     expect(c.cart?.code).toBe('VUELVE5-AB12CD');
     expect(c.cart?.usable).toBe(false);
@@ -59,9 +60,9 @@ describe('getCustomerCoupons', () => {
   it('los cupones mandados por correo no se repiten', async () => {
     db.cart = []; db.orders = [];
     db.abandoned = [
-      { coupon_code: 'VUELVE5-AB12CD', last_emailed_at: AYER },
-      { coupon_code: 'VUELVE5-AB12CD', last_emailed_at: AYER },
-      { coupon_code: 'OTRO9', last_emailed_at: AYER },
+      { coupon_code: 'VUELVE5-AB12CD', last_emailed_at: HACE_UN_DIA },
+      { coupon_code: 'VUELVE5-AB12CD', last_emailed_at: HACE_UN_DIA },
+      { coupon_code: 'OTRO9', last_emailed_at: HACE_UN_DIA },
     ];
     db.coupons = [{ code: 'VUELVE5-AB12CD', type: 'percent', value: 5, active: 1, expires_at: DENTRO_DE_UN_AÑO, max_uses: 1, times_used: 0 }];
     const c = await getCustomerCoupons(7);
@@ -75,7 +76,7 @@ describe('getCustomerCoupons', () => {
     db.cart = []; db.abandoned = [];
     // La consulta ya agrupa por código.
     db.orders = [
-      { code: 'BIENVENIDA5', orders: 2, discount_cents: 500, last_used_at: AYER },
+      { code: 'BIENVENIDA5', orders: 2, discount_cents: 500, last_used_at: HACE_UN_DIA },
     ];
     db.coupons = [];
     const c = await getCustomerCoupons(7);

@@ -5576,10 +5576,11 @@ app.post('/api/orders/create', async (req: any, res: any) => {
       await txClient.query('BEGIN');
       const orderInsert = await txClient.query(
         `INSERT INTO orders (user_id, total, status, shipping_data, subtotal, discount_amount, shipping_cost, promo_code,
-                             tax_rate, tax_amount, tax_label, tax_note)
-         VALUES ($1, $2, 'pending', $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
+                             tax_rate, tax_amount, tax_label, tax_note, cart_session_token)
+         VALUES ($1, $2, 'pending', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
         [dbUserId, totalCents, shippingJson, subtotalCents, discountCents, shippingCents, upperPromo,
-         quote.taxRate, quote.taxCents, quote.taxLabel, quote.taxNote]
+         quote.taxRate, quote.taxCents, quote.taxLabel, quote.taxNote,
+         typeof sessionToken === 'string' && sessionToken.length > 0 ? sessionToken : null]
       );
       newOrderId = orderInsert.rows[0].id;
       for (const item of itemsToInsert) {
@@ -6229,6 +6230,29 @@ async function carritoYaComprado(email: string, items: any[]): Promise<boolean> 
 }
 
 /**
+ * ¿Este token de carrito ya se convirtió en un pedido?
+ *
+ * Es la comprobación exacta: el pedido guarda el token del carrito del que
+ * salió (columna cart_session_token), así que da igual que el cliente no
+ * haya dejado su correo en el carrito.
+ */
+async function carritoYaEsPedido(sessionToken: string | undefined): Promise<boolean> {
+  if (!sessionToken) return false;
+  try {
+    const res = await db.execute(sql`
+      SELECT 1 FROM orders
+      WHERE cart_session_token = ${sessionToken}
+        AND status NOT IN ('cancelled', 'refunded')
+      LIMIT 1
+    `);
+    return res.rows.length > 0;
+  } catch (e: any) {
+    console.error('[CART SESSION CHECK ERROR]:', e.message);
+    return false;
+  }
+}
+
+/**
  * Cierra el carrito que se acaba de convertir en pedido: deja de existir para
  * el panel (que lo enseña como «abandonado» si no) y no vuelve a salir de ahí.
  */
@@ -6286,9 +6310,13 @@ app.post('/api/cart', async (req: any, res: any) => {
     // «abandonado» (si no, a las 24 h le llegaba un correo de «te dejaste esto»).
     const safeEmail = (correoAviso && correoAviso !== 'undefined' && correoAviso.includes('@')) ? correoAviso : null;
     const safeItems = Array.isArray(items) ? items.filter((it: any) => it && (it.id || it.product_id)) : [];
-    const carritoComprado = safeEmail && safeItems.length > 0
+    // Un carrito ya comprado se reconoce por dos vías: por el correo (si el
+    // cliente lo dejó en el carrito) o por el token del carrito, que es
+    // exacto: se guarda en el pedido (columna cart_session_token).
+    const carritoEsPedido = await carritoYaEsPedido(sessionToken);
+    const carritoComprado = carritoEsPedido || (safeEmail && safeItems.length > 0
       ? await carritoYaComprado(safeEmail, safeItems)
-      : false;
+      : false);
 
     const existing = await db.execute(sql`
       SELECT id FROM carts WHERE session_token = ${sessionToken}
