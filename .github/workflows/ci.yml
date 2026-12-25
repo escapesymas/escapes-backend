@@ -88,5 +88,19 @@ jobs:
         run: |
           node --import tsx index.ts > backend.log 2>&1 &
           for i in $(seq 1 60); do curl -sf localhost:3901/api/health >/dev/null && break; sleep 2; done
-          API_BASE=http://localhost:3901 npx tsx scripts/smoke-security.ts || (tail -50 backend.log; exit 1)
-          API_BASE=http://localhost:3901 npx tsx scripts/smoke-shipping.ts || (tail -50 backend.log; exit 1)
+          # El health responde antes de que acaben las migraciones: se espera a la última.
+          for i in $(seq 1 30); do grep -q "063_bihr_v3.sql aplicada" backend.log && break; sleep 1; done
+          export API_BASE=http://localhost:3901
+          # Si algo falla, se deja escrito como anotación de GitHub (se puede leer por la API).
+          npx tsx scripts/smoke-security.ts 2>&1 | tee smoke-security.log || true
+          if grep -qE "^FAIL|comprobaciones fallidas" smoke-security.log; then
+            grep -E "^FAIL" smoke-security.log | head -20 | sed 's/^/::error title=smoke-seguridad::/'
+            tail -25 backend.log | sed 's/^/::error title=backend.log::/'
+            exit 1
+          fi
+          npx tsx scripts/smoke-shipping.ts 2>&1 | tee smoke-shipping.log || true
+          if grep -qE "^FAIL|comprobaciones fallidas" smoke-shipping.log; then
+            grep -E "^FAIL" smoke-shipping.log | head -20 | sed 's/^/::error title=smoke-envio::/'
+            tail -25 backend.log | sed 's/^/::error title=backend.log::/'
+            exit 1
+          fi
