@@ -155,6 +155,29 @@ function partirCsv(linea: string, separador: string): string[] {
   return out;
 }
 
+/** Estado de la última pasada (para consultarlo mientras corre en segundo plano). */
+let enMarcha = false;
+let ultimo: BihrDirectSyncResult | null = null;
+
+export function estadoSyncBihrDirect() {
+  return { enMarcha, ultimo };
+}
+
+/**
+ * Lanza la sincronización en segundo plano y devuelve enseguida: descargar y
+ * recorrer el catálogo de Bihr tarda minutos y una petición HTTP no puede
+ * aguantarlo (ni el nginx del panel).
+ */
+export function lanzarSyncBihrDirectEnSegundoPlano(): { started: boolean; enMarcha: boolean } {
+  if (enMarcha) return { started: false, enMarcha: true };
+  enMarcha = true;
+  syncBihrDirectFlag()
+    .then((r) => { ultimo = r; })
+    .catch((e) => { ultimo = { ok: false, motivo: e?.message || String(e), leidas: 0, actualizadas: 0, sinEntregaDirecta: 0, duracionMs: 0 }; })
+    .finally(() => { enMarcha = false; });
+  return { started: true, enMarcha: true };
+}
+
 /**
  * Lee el catálogo y actualiza `products.bihr_direct_ok`.
  * Solo toca productos de Bihr (con número de parte): los de Andreani no están

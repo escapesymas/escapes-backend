@@ -4017,16 +4017,25 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
       }
 
       // Lanzar a mano la sincronización de «¿Bihr entrega el producto al cliente?».
+      // Corre en segundo plano (tarda minutos) y se consulta con sync-bihr-direct-status.
       case 'sync-bihr-direct': {
         if (req.method !== 'POST') return res.status(405).end();
-        const { syncBihrDirectFlag } = await import('./lib/bihr-direct.js');
-        const r = await syncBihrDirectFlag();
+        const { lanzarSyncBihrDirectEnSegundoPlano } = await import('./lib/bihr-direct.js');
+        const r = lanzarSyncBihrDirectEnSegundoPlano();
         await pool.query(
           `INSERT INTO catalog_meta (key, value) VALUES ('bihr_direct_daily', $1)
            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
           [new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Madrid' }).format(new Date())]
         ).catch(() => {});
-        return res.json(r);
+        return res.json({ ...r, mensaje: r.started ? 'Sincronización lanzada en segundo plano' : 'Ya hay una en marcha' });
+      }
+
+      case 'sync-bihr-direct-status': {
+        const { estadoSyncBihrDirect } = await import('./lib/bihr-direct.js');
+        const e = estadoSyncBihrDirect();
+        const sin = await pool.query('SELECT count(*)::int AS n FROM products WHERE bihr_direct_ok IS FALSE');
+        const con = await pool.query('SELECT count(*)::int AS n FROM products WHERE bihr_direct_ok IS TRUE');
+        return res.json({ ...e, sinEntregaDirecta: sin.rows[0]?.n || 0, conEntregaDirecta: con.rows[0]?.n || 0 });
       }
 
       // Verificar el carrito en Bihr: si sigue existiendo, cuánto cuesta el
