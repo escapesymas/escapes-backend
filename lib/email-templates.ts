@@ -285,6 +285,54 @@ El enlace caduca en 24 horas. Si no has creado tú esta cuenta, ignora este mens
   return { subject, text, html };
 }
 
+export interface PasswordResetData {
+  name?: string;
+  url: string;
+  /** Minutos de validez del enlace. */
+  minutes?: number;
+}
+
+export function passwordReset(d: PasswordResetData): RenderedEmail {
+  const minutos = d.minutes || 60;
+  const subject = `Restablece tu contraseña en ${BRAND}`;
+  const text = `Hola${d.name ? ` ${d.name}` : ''},
+
+Has pedido crear una contraseña nueva para tu cuenta de ${BRAND}. Abre este enlace y elige una:
+
+${d.url}
+
+El enlace caduca en ${minutos} minutos y solo se puede usar una vez. Si no lo has pedido tú, ignora este mensaje: tu contraseña actual sigue siendo válida.${signature}`;
+  const html = shell(`
+    ${heading('Crea una contraseña nueva')}
+    ${greeting(d.name)}
+    ${p(`Has pedido crear una contraseña nueva para tu cuenta de ${BRAND}. Pulsa el botón y elige una:`)}
+    ${button(d.url, 'Crear contraseña nueva')}
+    ${fallbackLink(d.url)}
+    ${note(`El enlace caduca en ${minutos} minutos y solo se puede usar una vez. Si no lo has pedido tú, ignora este mensaje: tu contraseña actual sigue siendo válida.`)}
+  `, 'Crea una contraseña nueva para tu cuenta.');
+  return { subject, text, html };
+}
+
+export interface PasswordChangedData {
+  name?: string;
+}
+
+export function passwordChanged(d: PasswordChangedData): RenderedEmail {
+  const subject = `Tu contraseña de ${BRAND} ha cambiado`;
+  const text = `Hola${d.name ? ` ${d.name}` : ''},
+
+Te confirmamos que la contraseña de tu cuenta de ${BRAND} se ha cambiado correctamente.
+
+Si no has sido tú, escríbenos cuanto antes por el chat de la web o a info@escapesymas.com.${signature}`;
+  const html = shell(`
+    ${heading('Tu contraseña ha cambiado')}
+    ${greeting(d.name)}
+    ${p(`Te confirmamos que la contraseña de tu cuenta de ${BRAND} se ha cambiado correctamente.`)}
+    ${panel('Si no has sido tú, escríbenos cuanto antes por el chat de la web o a info@escapesymas.com.', true)}
+  `, 'Tu contraseña se ha cambiado correctamente.');
+  return { subject, text, html };
+}
+
 export interface ConfirmEmailChangeData {
   name?: string;
   url: string;
@@ -737,6 +785,8 @@ export function internal(d: InternalData): RenderedEmail {
 
 type TemplateMap = {
   'verify-email': VerifyEmailData;
+  'password-reset': PasswordResetData;
+  'password-changed': PasswordChangedData;
   'confirm-email-change': ConfirmEmailChangeData;
   'order-confirmation': OrderConfirmationData;
   'order-shipped': OrderShippedData;
@@ -762,6 +812,8 @@ export type TemplateName = keyof TemplateMap;
 export function renderEmail<K extends keyof TemplateMap>(template: K, data: TemplateMap[K]): RenderedEmail {
   switch (template) {
     case 'verify-email':        return verifyEmail(data as any);
+    case 'password-reset':      return passwordReset(data as any);
+    case 'password-changed':    return passwordChanged(data as any);
     case 'confirm-email-change': return confirmEmailChange(data as any);
     case 'order-confirmation':  return orderConfirmation(data as any);
     case 'order-shipped':       return orderShipped(data as any);

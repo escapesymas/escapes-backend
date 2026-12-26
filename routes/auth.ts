@@ -38,6 +38,22 @@ async function sendVerificationEmail(user: { id: number; email: string; first_na
   return result.status === 'sent';
 }
 
+// ── Recuperación de contraseña (26/12/2026) ────────────────────────────────
+// El enlace lleva el token en el fragmento (#token): el navegador no lo manda
+// al servidor, así que no queda en el registro de accesos de Traefik.
+const RESET_TTL_MINUTES = 60;
+
+async function sendPasswordResetEmail(user: { id: number; email: string; first_name?: string; username?: string }, token: string) {
+  const url = `${SITE_URL}/restablecer-contrasena#${token}`;
+  const result = await sendTemplatedEmail('password-reset', user.email, {
+    name: user.first_name || user.username || '',
+    url,
+    minutes: RESET_TTL_MINUTES,
+  });
+  if (result.status !== 'sent') console.error(`[AUTH] No se pudo enviar la recuperación a ${user.email}: ${result.lastError || result.status}`);
+  return result.status === 'sent';
+}
+
 // ── Cambio de email desde «Mi perfil» ─────────────────────────────────────
 // El email nuevo queda en pending_email hasta que el cliente abre el enlace
 // que le llega a esa dirección; mientras, sigue entrando con el anterior.
@@ -915,6 +931,66 @@ authRouter.post('/auth', async (req, res) => {
         return res.status(400).json({ error: 'El enlace no es válido o ha caducado. Pide uno nuevo desde «Acceder».', code: 'invalid_token' });
       }
       const user = found.rows[0] as any;
+      const jwt = generateJWT(user);
+      setAuthCookie(res, jwt);
+      return res.json({ token: jwt, user: sessionUser(user) });
+    }
+
+    if (action === 'forgot-password') {
+      // Respuesta siempre igual (y con el mismo trabajo de base de datos exista
+      // o no el correo): no revela qué emails están registrados.
+      const email = String(body.email || '').trim().toLowerCase();
+      const xff = req.headers['x-forwarded-for'];
+      const ip = String((Array.isArray(xff) ? xff[0] : xff || '').split(',')[0] || req.ip || 'sin-ip').trim();
+      if (email && EMAIL_RE.test(email)) {
+        const porIp = await checkRateLimit(`forgot-ip:${ip}`, 5, 15 * 60 * 1000);
+        const porEmail = await checkRateLimit(`forgot-email:${email}`, 3, 60 * 60 * 1000);
+        if (porIp.allowed && porEmail.allowed) {
+          const token = crypto.randomBytes(32).toString('hex');
+          const r = await db.execute(sql`
+            UPDATE users SET password_reset_token_hash = ${sha256(token)},
+                             password_reset_expires = NOW() + (${RESET_TTL_MINUTES} || ' minutes')::interval,
+                             password_reset_sent_at = NOW()
+            WHERE LOWER(email) = ${email} AND password_hash IS NOT NULL
+            RETURNING id, email, first_name, username`);
+          if (r.rows.length) {
+            sendPasswordResetEmail(r.rows[0] as any, token)
+              .catch((e) => console.error('[AUTH FORGOT ERROR]:', e.message));
+          }
+        }
+      }
+      return res.json({
+        success: true,
+        message: 'Si ese correo tiene cuenta, te hemos enviado un enlace para crear una contraseña nueva.',
+      });
+    }
+
+    if (action === 'reset-password') {
+      const token = String(body.token || '');
+      const password = String(body.password || '');
+      if (!/^[a-f0-9]{64}$/.test(token)) return res.status(400).json({ error: 'Enlace no válido.', code: 'invalid_token' });
+      if (password.length < PASSWORD_MIN) {
+        return res.status(400).json({ error: `La contraseña debe tener al menos ${PASSWORD_MIN} caracteres.` });
+      }
+      const xff = req.headers['x-forwarded-for'];
+      const ip = String((Array.isArray(xff) ? xff[0] : xff || '').split(',')[0] || req.ip || 'sin-ip').trim();
+      const porIp = await checkRateLimit(`reset-ip:${ip}`, 10, 15 * 60 * 1000);
+      if (!porIp.allowed) return res.status(429).json({ error: 'Demasiados intentos. Espera unos minutos.' });
+
+      const hash = await hashPassword(password);
+      const found = await db.execute(sql`
+        UPDATE users SET password_hash = ${hash},
+                         password_reset_token_hash = NULL, password_reset_expires = NULL
+        WHERE password_reset_token_hash = ${sha256(token)} AND password_reset_expires > NOW()
+        RETURNING *`);
+      if (found.rows.length === 0) {
+        return res.status(400).json({ error: 'El enlace no es válido o ha caducado. Pide uno nuevo.', code: 'invalid_token' });
+      }
+      const user = found.rows[0] as any;
+      // Aviso de que la contraseña ha cambiado (por si no fue él).
+      sendTemplatedEmail('password-changed', user.email, { name: user.first_name || user.username || '' })
+        .catch((e) => console.error('[AUTH PASSWORD CHANGED EMAIL ERROR]:', e.message));
+      // Se le da la sesión: ha demostrado que es dueño del correo.
       const jwt = generateJWT(user);
       setAuthCookie(res, jwt);
       return res.json({ token: jwt, user: sessionUser(user) });

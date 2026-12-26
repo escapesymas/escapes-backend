@@ -96,6 +96,24 @@ async function main() {
   await check('health/diag como admin sin 2FA', [401, 403], '/api/health/diag', { auth: ADMIN_SIN_2FA });
   await check('mfa/status como admin sin 2FA', 200, '/api/mfa/status', { auth: ADMIN_SIN_2FA });
 
+  // Recuperación de contraseña (26/12/2026): la respuesta no revela qué correos
+  // tienen cuenta, y un enlace inventado o una contraseña corta no valen.
+  const rDesconocido = await check('forgot-password con un correo sin cuenta', 200, '/api/auth?action=forgot-password', {
+    method: 'POST', body: json({ email: 'nadie@test.local' }),
+  });
+  const rConocido = await check('forgot-password con un correo con cuenta', 200, '/api/auth?action=forgot-password', {
+    method: 'POST', body: json({ email: 'a@test.local' }),
+  });
+  const msgA = (await rDesconocido.json().catch(() => ({}))).message;
+  const msgB = (await rConocido.json().catch(() => ({}))).message;
+  if (!msgA || msgA !== msgB) { failed++; console.log('FAIL la respuesta de forgot-password delata si el correo existe'); }
+  await check('reset-password con un enlace inventado', 400, '/api/auth?action=reset-password', {
+    method: 'POST', body: json({ token: 'a'.repeat(64), password: 'contrasena-larga' }),
+  });
+  await check('reset-password con contraseña corta', 400, '/api/auth?action=reset-password', {
+    method: 'POST', body: json({ token: 'b'.repeat(64), password: 'corta' }),
+  });
+
   // El foro se archivó el 19/12/2026: sus rutas ya no existen.
   await check('el foro ya no existe', 404, '/api/forum?action=create-thread', {
     method: 'POST', body: json({ title: 't', content: 'c', userId: 900001 }),
