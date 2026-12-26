@@ -3966,6 +3966,31 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
         }
       }
 
+      // Mensajes predefinidos para las notas de pedido (con {{nombre}} y {{pedido}}).
+      case 'order-note-templates': {
+        if (req.method === 'GET') {
+          const r = await db.execute(sql`SELECT id, title, body, updated_at FROM order_note_templates ORDER BY id`);
+          return res.json(r.rows);
+        }
+        if (req.method === 'POST') {
+          const { id, title, body, borrar } = req.body || {};
+          if (borrar) {
+            await db.execute(sql`DELETE FROM order_note_templates WHERE id = ${parseIntSafe(id)}`);
+            return res.json({ success: true });
+          }
+          const t = String(title || '').trim();
+          const b = String(body || '').trim();
+          if (!t || !b) return res.status(400).json({ error: 'Faltan el título o el texto' });
+          if (id) {
+            await db.execute(sql`UPDATE order_note_templates SET title = ${t}, body = ${b}, updated_at = NOW() WHERE id = ${parseIntSafe(id)}`);
+          } else {
+            await db.execute(sql`INSERT INTO order_note_templates (title, body) VALUES (${t}, ${b})`);
+          }
+          return res.json({ success: true });
+        }
+        return res.status(405).end();
+      }
+
       // Margen del pedido y, por línea, si Bihr lo entrega directamente al cliente.
       case 'order-margin': {
         const { orderId } = req.query as any;
