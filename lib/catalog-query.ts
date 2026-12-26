@@ -432,6 +432,7 @@ export async function listFamilies(rawParams: CatalogParams, sort: SortKey, page
     const sqlText = `
       WITH base AS (
         SELECT p.id, COALESCE(p.family_code, p.sku) AS family_code, p.name, p.stock, p.created_at,
+               p.bihr_direct_ok,
                p.variant_options, COALESCE(NULLIF(p.promo_price, 0), LEAST(p.price, COALESCE(NULLIF(p.sale_price, 0), p.price))) AS eff, ${scoreExpr} AS score
         FROM products p
         WHERE ${cond.text}
