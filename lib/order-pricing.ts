@@ -116,7 +116,7 @@ export async function quoteOrder(input: QuoteInput, opts: { redeemCoupon?: boole
   const rows = ids.length
     ? (await pool.query(
         `SELECT p.id, p.name, p.sku, p.supplier_name, p.price, p.sale_price, p.promo_price, p.stock, p.cost,
-                c.name AS category_name, c.slug AS category_slug
+                p.bihr_direct_ok, c.name AS category_name, c.slug AS category_slug
          FROM products p
          LEFT JOIN categories c ON c.id = p.category_id
          WHERE p.id = ANY($1)`,
@@ -153,7 +153,8 @@ export async function quoteOrder(input: QuoteInput, opts: { redeemCoupon?: boole
     const list = Number(row.price) || 0;
     const sale = Number(row.sale_price) || 0;
     const price = Number(row.promo_price) || (sale > 0 && sale < list ? sale : list);
-    const stock = Number(row.stock) || 0;
+    // Lo que Bihr no entrega al cliente final no se puede vender (26/12/2026).
+    const stock = row.bihr_direct_ok === false ? 0 : (Number(row.stock) || 0);
     if (stock < line.quantity) stockErrors.push({ id: line.id, requested: line.quantity, available: stock });
     // Unidades con el precio del asesor (las que preparó); el resto, a precio normal.
     const ov = input.overrides?.find((o) => o.productId === line.id && o.unitCents > 0 && o.unitCents < price);

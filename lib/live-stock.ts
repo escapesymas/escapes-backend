@@ -27,8 +27,10 @@ export async function refreshLiveStock(ids: number[], opts: LiveStockOptions = {
 export function liveStockView(live: LiveStock) {
   return {
     stock: live.stock,
-    inStock: live.stock > 0,
+    inStock: live.stock > 0 && !live.sinEntregaDirecta,
     restockDate: live.restockDate,
     restocking: live.stock <= 0 && !!live.restockDate,
+    /** Bihr no lo entrega al cliente final: agotado aunque el proveedor tenga stock. */
+    sinEntregaDirecta: !!live.sinEntregaDirecta,
   };
 }

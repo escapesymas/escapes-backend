@@ -50,9 +50,11 @@ export interface LiveStock {
   stock: number;
   /** Fecha prevista (AAAA-MM-DD) si Bihr no tiene stock y está reaprovisionando; null en otro caso. */
   restockDate: string | null;
+  /** Bihr no entrega este producto al cliente final: se muestra agotado aunque tenga stock (26/12/2026). */
+  sinEntregaDirecta?: boolean;
 }
 
-type Row = { id: number; part_number: string; stock: number | string | null; restock_date: string | null };
+type Row = { id: number; part_number: string; stock: number | string | null; restock_date: string | null; bihr_direct_ok: boolean | null };
 
 const norm = (p: string) => String(p).trim().toLowerCase();
 
@@ -90,12 +92,21 @@ export async function refreshLiveBihrStock(ids: number[], opts: LiveStockOptions
       if (!redis) return;
 
       const { rows: rawRows } = await pool.query<Row>(
-        `SELECT id, part_number, stock, restock_date::text AS restock_date FROM products
+        `SELECT id, part_number, stock, restock_date::text AS restock_date, bihr_direct_ok FROM products
           WHERE id = ANY($1) AND status = 'published'
             AND COALESCE(part_number, '') <> ''
             AND COALESCE(supplier_name, '') <> 'Andreani MHS' AND sku NOT LIKE 'AND-%'`,
         [wanted]);
-      const rows = rawRows.filter((r) => !isBihrStockExcluded(r.part_number));
+      // Lo que Bihr no entrega al cliente final se da por agotado sin llamarle: no se
+      // puede servir y así tampoco se gasta su cuota (26/12/2026).
+      const rows: Row[] = [];
+      for (const r of rawRows) {
+        if (r.bihr_direct_ok === false) {
+          out.set(r.id, { stock: 0, restockDate: null, sinEntregaDirecta: true });
+        } else if (!isBihrStockExcluded(r.part_number)) {
+          rows.push(r);
+        }
+      }
       if (!rows.length) return;
 
       const cached = await redis.mGet(rows.map((r) => KEY + norm(r.part_number)));

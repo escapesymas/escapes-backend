@@ -3960,6 +3960,75 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
         }
       }
 
+      // Margen del pedido y, por línea, si Bihr lo entrega directamente al cliente.
+      case 'order-margin': {
+        const { orderId } = req.query as any;
+        if (!orderId) return res.status(400).json({ error: 'Falta orderId' });
+        const orderIdInt = parseInt(orderId);
+        const oRes = await db.execute(sql`
+          SELECT id, total, subtotal, shipping_cost, discount_amount, tax_amount, tax_rate,
+                 bihr_delivery_cost, bihr_total, bihr_cart_id, bihr_order_id
+          FROM orders WHERE id = ${orderIdInt}`);
+        if (oRes.rows.length === 0) return res.status(404).json({ error: 'Pedido no encontrado' });
+        const o = oRes.rows[0] as any;
+
+        const iRes = await db.execute(sql`
+          SELECT oi.product_id, oi.quantity, oi.price,
+                 p.name, p.sku, p.part_number, p.cost, p.stock,
+                 p.bihr_direct_ok, p.bihr_direct_checked_at, p.delivery_plant, p.dropshipping
+          FROM order_items oi
+          LEFT JOIN products p ON p.id = oi.product_id
+          WHERE oi.order_id = ${orderIdInt}`);
+
+        const total = Number(o.total) || 0;
+        const iva = Number(o.tax_amount) || 0;
+        const baseImponible = total - iva;
+        const costeProductos = (iRes.rows as any[]).reduce((s, it) => s + (Number(it.cost) || 0) * (Number(it.quantity) || 0), 0);
+        // Comisión de Stripe: 1,5 % + 0,25 € (la misma que usa lib/chat-commission.ts).
+        const comisionStripe = Math.round(total * 0.015) + 25;
+        // Lo que Bihr cobra por el envío, si el carrito ya lo trae; si no, no se sabe.
+        const costeEnvio = o.bihr_delivery_cost != null ? Number(o.bihr_delivery_cost) : null;
+        const margen = baseImponible - costeProductos - comisionStripe - (costeEnvio || 0);
+
+        return res.json({
+          success: true,
+          total,
+          iva,
+          baseImponible,
+          costeProductos,
+          comisionStripe,
+          costeEnvio,
+          margen,
+          margenPct: baseImponible > 0 ? Math.round((margen / baseImponible) * 1000) / 10 : null,
+          lineas: (iRes.rows as any[]).map((it) => ({
+            productId: it.product_id,
+            nombre: it.name,
+            sku: it.sku,
+            partNumber: it.part_number,
+            cantidad: Number(it.quantity) || 0,
+            precioUnitario: Number(it.price) || 0,
+            costeUnitario: Number(it.cost) || 0,
+            stock: Number(it.stock) || 0,
+            entregaDirecta: it.bihr_direct_ok === null || it.bihr_direct_ok === undefined ? null : it.bihr_direct_ok === true,
+            checkedAt: it.bihr_direct_checked_at || null,
+            planta: it.delivery_plant || null,
+          })),
+        });
+      }
+
+      // Lanzar a mano la sincronización de «¿Bihr entrega el producto al cliente?».
+      case 'sync-bihr-direct': {
+        if (req.method !== 'POST') return res.status(405).end();
+        const { syncBihrDirectFlag } = await import('./lib/bihr-direct.js');
+        const r = await syncBihrDirectFlag();
+        await pool.query(
+          `INSERT INTO catalog_meta (key, value) VALUES ('bihr_direct_daily', $1)
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+          [new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Madrid' }).format(new Date())]
+        ).catch(() => {});
+        return res.json(r);
+      }
+
       // Verificar el carrito en Bihr: si sigue existiendo, cuánto cuesta el
       // envío y qué le falta. También sirve cuando se ha borrado en Bihr.
       case 'check-bihr-cart': {
@@ -6371,6 +6440,33 @@ async function dailyDiscontinued() {
 
 scheduleJob('descatalogados', () => {
   dailyDiscontinued().catch((e) => console.error('[BIHR DESCATALOGADOS ERROR]:', e.message));
+}, 10 * 60_000);
+
+// ¿Bihr entrega cada producto directamente al cliente? (26/12/2026). Se mira una
+// vez al día, a partir de las 7:00, con el catálogo «Products» de la API v3.
+async function dailyBihrDirect() {
+  const madrid = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Madrid', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' }).formatToParts(new Date());
+  const get = (t: string) => madrid.find((x) => x.type === t)?.value || '';
+  if (parseInt(get('hour')) < 7) return;
+  const today = `${get('year')}-${get('month')}-${get('day')}`;
+  const claim = await pool.query(
+    `INSERT INTO catalog_meta (key, value) VALUES ('bihr_direct_daily', $1)
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value WHERE catalog_meta.value <> EXCLUDED.value
+     RETURNING value`, [today]);
+  if (!claim.rows.length) return;
+  const { syncBihrDirectFlag } = await import('./lib/bihr-direct.js');
+  const r = await syncBihrDirectFlag();
+  if (r.ok) {
+    console.log(`[BIHR DIRECT] ${r.leidas} referencias leídas, ${r.actualizadas} actualizadas, ${r.sinEntregaDirecta} sin entrega directa`);
+  } else {
+    console.error('[BIHR DIRECT ERROR]:', r.motivo);
+    // Se suelta la marca del día para que lo reintente en la siguiente pasada.
+    await pool.query(`UPDATE catalog_meta SET value = '' WHERE key = 'bihr_direct_daily'`).catch(() => {});
+  }
+}
+
+scheduleJob('bihr-entrega-directa', () => {
+  dailyBihrDirect().catch((e) => console.error('[BIHR DIRECT ERROR]:', e.message));
 }, 10 * 60_000);
 
 // Descripciones del proveedor en inglés: se traducen poco a poco (lib/description-translation.ts); después,

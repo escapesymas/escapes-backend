@@ -44,7 +44,7 @@ export const catalogRouter = Router();
 // Columnas necesarias para pintar una tarjeta de producto en listados. Evita
 // enviar descripción HTML, atributos y compatibilidades (cientos de KB por
 // producto en algunos casos: la sección de compatibles llegaba a 17 MB).
-const PRODUCT_CARD_COLUMNS = `id, sku, name, price, sale_price, promo_price, promo_id, stock, images, category_id, status, brand, dropshipping, ondemand, family_code, variant_options, restock_date::text AS restock_date`;
+const PRODUCT_CARD_COLUMNS = `id, sku, name, price, sale_price, promo_price, promo_id, stock, images, category_id, status, brand, dropshipping, ondemand, family_code, variant_options, restock_date::text AS restock_date, bihr_direct_ok`;
 
 /** Agrupa filas de tarjeta por modelo: una tarjeta por familia con resumen de variantes. */
 function groupCardsByFamily(rows: any[]): any[] {
@@ -74,7 +74,7 @@ function groupCardsByFamily(rows: any[]): any[] {
       mapped.family = {
         code, variantCount: list.length,
         priceMin: Math.min(...list.map(eff)) / 100, priceMax: Math.max(...list.map(eff)) / 100,
-        inStock: list.some((r) => r.stock > 0), options,
+        inStock: list.some((r) => r.stock > 0 && r.bihr_direct_ok !== false), options,
       };
     }
     mapped.variantOptions = rep.variant_options || null;
@@ -397,7 +397,7 @@ catalogRouter.get('/vehicles', async (req, res) => {
 // Productos que se le piden a Google en el sitemap: publicados, con precio, con stock y con foto propia.
 // Los agotados siguen existiendo y se indexan si Google los encuentra enlazados, pero no se le piden: el 7/11/2026
 // eran 38.000 de 107.000 y diluían el rastreo de un dominio nuevo. Los escapes van en su propio sitemap (prioridad).
-const SITEMAP_BASE = `p.status = 'published' AND p.price > 0 AND p.stock > 0
+const SITEMAP_BASE = `p.status = 'published' AND p.price > 0 AND p.stock > 0 AND p.bihr_direct_ok IS NOT FALSE
   AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.images) = 'array' THEN p.images ELSE '[]'::jsonb END) e
                WHERE COALESCE(CASE WHEN jsonb_typeof(e) = 'string' THEN e #>> '{}' ELSE e->>'src' END, '') LIKE '/uploads/%')`;
 const SITEMAP_IS_ESCAPE = `(c.slug = 'escapes' OR p.name ~* '\\m(escape|escapes|silenciador|silencioso)\\M')`;
@@ -461,7 +461,7 @@ catalogRouter.get('/catalog/related-links/:sku', async (req, res) => {
     const cat = me[catCol];
     const cols = `p.sku, p.name, p.brand, p.family_code, p.price, p.sale_price, p.promo_price, p.images`;
     // $1 = id de esta ficha, $2 = su familia (las variantes de color/medida no cuentan como «otro producto»).
-    const where = `p.status = 'published' AND p.price > 0 AND p.stock > 0 AND p.id <> $1
+    const where = `p.status = 'published' AND p.price > 0 AND p.stock > 0 AND p.bihr_direct_ok IS NOT FALSE AND p.id <> $1
                    AND (p.family_code IS NULL OR $2::text IS NULL OR p.family_code <> $2::text)
                    AND CASE WHEN jsonb_typeof(p.images) = 'array' THEN jsonb_array_length(p.images) ELSE 0 END > 0`;
     // Los N siguientes por id dando la vuelta, una sola ficha por familia: primero los de id mayor y, si faltan, los de menor.
@@ -573,7 +573,7 @@ catalogRouter.get('/catalog/motos/:brandSlug', async (req, res) => {
       const escRows = await pool.query(
         `SELECT ${PRODUCT_CARD_COLUMNS}
            FROM products
-          WHERE status = 'published' AND price > 0 AND stock > 0
+          WHERE status = 'published' AND price > 0 AND stock > 0 AND bihr_direct_ok IS NOT FALSE
             AND (category_id IN (1007, 1000048, 1030) OR name ~* '\\m(escape|escapes|silencioso|silenciosos|silenciador|silenciadores|colector|colectores)\\M')
             AND name !~* 'colector(es)?\\s+de\\s+admisi'
             AND compatibility @> $1::jsonb
@@ -978,11 +978,17 @@ function cacheKeyFor(prefix: string, query: any): string {
  */
 async function withLiveStock<T extends { products: any[] }>(data: T): Promise<T> {
   const live = await refreshLiveBihrStock(data.products.map((p) => p.id));
-  if (!live.size) return data;
   return {
     ...data,
     products: data.products.map((p) => {
       const lv = live.get(p.id);
+      // Bihr no entrega este producto al cliente final: agotado siempre (26/12/2026),
+      // aunque el refresco en vivo no haya contestado.
+      if (p.bihr_direct_ok === false || lv?.sinEntregaDirecta) {
+        const sinStock = { ...p, stock: 0, inStock: false, restockDate: null, restocking: false, sinEntregaDirecta: true };
+        if (p.family) sinStock.family = { ...p.family, inStock: false };
+        return sinStock;
+      }
       if (!lv) return p;
       const { stock, restockDate } = lv;
       const single = !p.family || p.family.variantCount <= 1;
@@ -1282,7 +1288,7 @@ catalogRouter.get('/catalog/frequently-bought-together/:productId', async (req, 
              r.co_count
       FROM related r
       JOIN products p ON p.id = r.related_id
-      WHERE p.status = 'published' AND p.stock > 0
+      WHERE p.status = 'published' AND p.stock > 0 AND p.bihr_direct_ok IS NOT FALSE
       ORDER BY r.co_count DESC
       LIMIT 6
     `);
@@ -1474,7 +1480,8 @@ catalogRouter.post('/catalog/product/:id/refresh-stock', refreshStockLimiter, as
     if (isNaN(productId)) return res.status(400).json({ error: 'ID de producto inválido' });
 
     const result = await db.execute(sql`
-      SELECT id, sku, supplier_code, stock, dropshipping, ondemand, updated_at, restock_date::text AS restock_date
+      SELECT id, sku, supplier_code, stock, dropshipping, ondemand, updated_at, restock_date::text AS restock_date,
+             bihr_direct_ok
       FROM products 
       WHERE id = ${productId} AND status = 'published'
       LIMIT 1
@@ -1483,13 +1490,25 @@ catalogRouter.post('/catalog/product/:id/refresh-stock', refreshStockLimiter, as
 
     const product = result.rows[0] as any;
     const currentStock = typeof product.stock === 'string' ? parseInt(product.stock, 10) : (product.stock || 0);
+    if (product.bihr_direct_ok === false) {
+      // Bihr no entrega este producto al cliente final: siempre agotado.
+      return res.json({ stock: 0, inStock: false, restockDate: null, restocking: false, sinEntregaDirecta: true });
+    }
 
     // Stock en vivo del proveedor (Bihr por su referencia, Andreani por la suya; lib/live-stock.ts). Si no contesta, se devuelve
     // el guardado. Los de Andreani ya no dependen de los marcadores dropshipping/ondemand.
     const live = (await refreshLiveStock([product.id], { ttlSec: 120 })).get(product.id);
     const stock = live ? live.stock : currentStock;
     const restockDate = live ? live.restockDate : restockDateOf(product.restock_date);
-    return res.json({ stock, inStock: stock > 0, restockDate, restocking: stock <= 0 && !!restockDate });
+    // Si Bihr no lo entrega al cliente final, agotado aunque tenga stock (26/12/2026).
+    const sinEntregaDirecta = product.bihr_direct_ok === false || live?.sinEntregaDirecta === true;
+    return res.json({
+      stock: sinEntregaDirecta ? 0 : stock,
+      inStock: stock > 0 && !sinEntregaDirecta,
+      restockDate,
+      restocking: stock <= 0 && !!restockDate,
+      sinEntregaDirecta,
+    });
   } catch (err: any) {
     console.error('[LIVE STOCK REFRESH ERROR]:', err);
     // En caso de error de la API (ej: 429), devolvemos el stock cacheado para no romper la UI

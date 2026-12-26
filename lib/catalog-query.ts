@@ -289,7 +289,8 @@ export function buildConditions(params: CatalogParams, opts: { fuzzy?: boolean; 
     if (params.maxPriceCents != null) q.add(`AND ${eff} <= ?`, params.maxPriceCents);
   }
 
-  if (params.inStock) q.add(`AND p.stock > 0`);
+  // «En stock» = hay unidades y Bihr no ha dicho que no lo entregue al cliente (26/12/2026).
+  if (params.inStock) q.add(`AND p.stock > 0 AND p.bihr_direct_ok IS NOT FALSE`);
 
   for (const [key, values] of Object.entries(params.attrs || {})) {
     if (!values.length) continue;
@@ -437,10 +438,10 @@ export async function listFamilies(rawParams: CatalogParams, sort: SortKey, page
       ),
       f AS (
         SELECT family_code, count(*)::int AS n, min(eff) AS pmin, max(eff) AS pmax,
-               bool_or(stock > 0) AS any_stock, max(created_at) AS newest,
+               bool_or(stock > 0 AND bihr_direct_ok IS NOT FALSE) AS any_stock, max(created_at) AS newest,
                min(name) AS nmin, max(name) AS nmax, max(score) AS score,
                mode() WITHIN GROUP (ORDER BY name) AS nmode,
-               (array_agg(id ORDER BY (stock > 0) DESC, eff ASC, id))[1] AS rep_id
+               (array_agg(id ORDER BY (stock > 0 AND bihr_direct_ok IS NOT FALSE) DESC, eff ASC, id))[1] AS rep_id
         FROM base GROUP BY family_code
       ),
       page AS (
