@@ -4078,8 +4078,10 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
           const carrito = cartId ? await getBihrV3CartSafe(cartId) : null;
           const existe = Boolean(carrito);
 
-          const deliveryCost = carrito?.deliveryCost ?? null;
-          const total = carrito?.totalPrice ?? null;
+          // Bihr devuelve los importes en euros y las columnas son enteros en céntimos:
+          // sin convertir, Postgres rechaza el decimal y no se guarda nada (26/12/2026).
+          const deliveryCost = carrito?.deliveryCost != null ? Math.round(Number(carrito.deliveryCost) * 100) : null;
+          const total = carrito?.totalPrice != null ? Math.round(Number(carrito.totalPrice) * 100) : null;
           const puntoEnvio = carrito?.entriesPerShippingPoint
             ? Object.keys(carrito.entriesPerShippingPoint).join(', ')
             : null;
@@ -4225,8 +4227,9 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
               const datos = await getBihrV3Order(peticion.orderId).catch(() => null as any);
               const d = Array.isArray(datos) ? datos[0] : null;
               if (d) {
-                deliveryCost = d.deliveryCost ?? deliveryCost;
-                totalBihr = d.totalPrice ?? totalBihr;
+                // Bihr da los importes en euros; aquí se guardan en céntimos.
+                deliveryCost = d.deliveryCost != null ? Math.round(Number(d.deliveryCost) * 100) : deliveryCost;
+                totalBihr = d.totalPrice != null ? Math.round(Number(d.totalPrice) * 100) : totalBihr;
                 const entrega = (d.deliveryOrders || [])[0] || null;
                 if (entrega) {
                   trackingNumber = entrega.transporterId || trackingNumber;
@@ -4237,8 +4240,9 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
               // El carrito: aquí se ve lo que Bihr cobra por el envío.
               const carrito = await getBihrV3Cart(cartId).catch(() => null as any);
               if (carrito) {
-                deliveryCost = carrito.deliveryCost ?? deliveryCost;
-                totalBihr = carrito.totalPrice ?? totalBihr;
+                // Bihr da los importes en euros; aquí se guardan en céntimos.
+                deliveryCost = carrito.deliveryCost != null ? Math.round(Number(carrito.deliveryCost) * 100) : deliveryCost;
+                totalBihr = carrito.totalPrice != null ? Math.round(Number(carrito.totalPrice) * 100) : totalBihr;
                 cartStatus = carrito.status || cartStatus;
                 if (carrito.deliveryOrders && carrito.deliveryOrders.length) dropshippingStatus = 'ordered';
               }
