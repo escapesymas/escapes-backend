@@ -3892,11 +3892,13 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
 
         // ¿Bihr puede entregar esta referencia directamente al cliente?
         // (en la v3 se llama isDropShippingAllowed; el catálogo v2.1 no lo decía bien)
-        let dropeable = false;
+        // Si la consulta falla, se deja sin dato (null): no es lo mismo «no lo
+        // entrega» que «no se ha podido preguntar».
+        let dropeable: boolean | null = null;
         try {
           const { getBihrV3ProductDetails } = await import('./lib/bihr-v3.js');
           const detalles = await getBihrV3ProductDetails(items.map((i: any) => i.productCode));
-          dropeable = detalles.length > 0 && detalles.every((d: any) => d.isDropShippingAllowed === true);
+          dropeable = detalles.length > 0 ? detalles.every((d: any) => d.isDropShippingAllowed === true) : null;
         } catch (detErr: any) {
           console.error('[BIHR DROPSHIP CHECK ERROR]:', detErr.message);
         }
@@ -3923,6 +3925,9 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
           const requestId = peticion.id || '';
           const cartId = peticion.cartId || '';
           const estado = peticion.status || 'unknown';
+          // Si Bihr cancela la petición (p. ej. «Could not get shipping step»), el
+          // pedido queda marcado como error y se puede volver a enviar.
+          const cancelado = /cancel|fail|error/i.test(estado);
 
           await db.execute(sql`
             UPDATE orders
@@ -3931,7 +3936,7 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
                 bihr_cart_status = ${estado},
                 bihr_dropshipping_ok = ${dropeable},
                 bihr_message = ${peticion.errorMessage || null},
-                dropshipping_status = 'pending_bihr'
+                dropshipping_status = ${cancelado ? 'error' : 'pending_bihr'}
             WHERE id = ${orderIdInt}
           `);
 
@@ -3948,6 +3953,7 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
             requestId,
             cartId,
             status: estado,
+            cancelado,
             dropshippingAllowed: dropeable,
             message: peticion.errorMessage || null,
           });

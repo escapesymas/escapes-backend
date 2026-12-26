@@ -85,15 +85,23 @@ export async function getBihrV3Token(): Promise<string> {
   form.append('UserName', BIHR_USERNAME);
   form.append('PassWord', BIHR_MACKEY);
 
-  const res = await fetch(`${BIHR_API_BASE}/api/v3/Authentication/Token`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: form.toString(),
-    signal: AbortSignal.timeout(30000),
-  });
-  if (!res.ok) {
-    throw new Error(`Bihr v3: no se pudo iniciar sesión (${res.status}): ${(await res.text()).slice(0, 300)}`);
+  let res: Response | null = null;
+  for (let intento = 1; intento <= 2 && !res; intento++) {
+    try {
+      const r = await fetch(`${BIHR_API_BASE}/api/v3/Authentication/Token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form.toString(),
+        signal: AbortSignal.timeout(90000),
+      });
+      if (r.ok) res = r;
+      else if (intento === 2) throw new Error(`Bihr v3: no se pudo iniciar sesión (${r.status})`);
+    } catch (e: any) {
+      if (intento === 2) throw e;
+      await new Promise((r2) => setTimeout(r2, 8000));
+    }
   }
+  if (!res) throw new Error('Bihr v3: no se pudo iniciar sesión');
   const j: any = await res.json().catch(() => ({}));
   const token = j.token || j.Token || j.bearerToken || j.access_token || j.accessToken;
   if (!token) throw new Error('Bihr v3: la respuesta no trae token de acceso');
@@ -103,17 +111,31 @@ export async function getBihrV3Token(): Promise<string> {
 }
 
 async function v3<T>(ruta: string, init: RequestInit = {}): Promise<T> {
-  const token = await getBihrV3Token();
-  const res = await fetch(`${BIHR_API_BASE}${ruta}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      ...(init.headers || {}),
-    },
-    signal: AbortSignal.timeout(60000),
-  });
+  // La API de Bihr se cuelga a menudo (el token ha llegado a tardar 42 s): se
+  // reintenta una vez antes de darlo por fallido.
+  let res: Response | null = null;
+  let ultimoError = '';
+  for (let intento = 1; intento <= 2 && !res; intento++) {
+    try {
+      const token = await getBihrV3Token();
+      const r = await fetch(`${BIHR_API_BASE}${ruta}`, {
+        ...init,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          ...(init.headers || {}),
+        },
+        signal: AbortSignal.timeout(90000),
+      });
+      if (r.ok) res = r;
+      else if (intento === 2 || r.status < 500) ultimoError = `Bihr v3 ${ruta} (${r.status}): ${(await r.text()).slice(0, 600)}`;
+    } catch (e: any) {
+      ultimoError = e?.message || String(e);
+    }
+    if (!res && intento === 1) await new Promise((r2) => setTimeout(r2, 8000));
+  }
+  if (!res) throw new Error(ultimoError || `Bihr v3 ${ruta}: sin respuesta`);
   const texto = await res.text();
   if (!res.ok) {
     throw new Error(`Bihr v3 ${ruta} (${res.status}): ${texto.slice(0, 600)}`);
