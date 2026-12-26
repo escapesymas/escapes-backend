@@ -66,8 +66,9 @@ export interface BihrCart {
   customerReference?: string;
   deliveryAddress?: BihrAddress;
   entries?: Array<{ partNumber?: string; quantity?: number; basePrice?: { value?: number }; totalPrice?: { value?: number } }>;
-  /** Coste del envío en céntimos (lo que Bihr nos cobra por enviar). */
+  /** Coste del envío en EUROS (lo que Bihr nos cobra por enviar); en la base se guarda en céntimos. */
   deliveryCost?: number;
+  /** Total del carrito en EUROS (en la base, céntimos). */
   totalPrice?: number;
   entriesPerShippingPoint?: Record<string, unknown>;
   deliveryModePerShippingPoint?: Record<string, unknown>;

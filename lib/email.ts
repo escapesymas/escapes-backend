@@ -24,6 +24,7 @@ import { sql } from 'drizzle-orm';
 import nodemailer, { Transporter } from 'nodemailer';
 import { renderEmail, type TemplateName } from './email-templates.js';
 import { isStaging, splitStagingRecipients } from './app-env.js';
+import { filtrarPorAllowlist } from './mail-allowlist.js';
 
 export interface EmailPayload {
   to: string;
@@ -130,6 +131,17 @@ export async function sendEmail(payload: EmailPayload): Promise<SendResult> {
       return { status: 'sent', attempts: 0, messageId: 'staging-bloqueado' };
     }
     payload = { ...payload, to: allowed.join(', ') };
+  }
+  // Lista blanca opcional (MAIL_ALLOWLIST): si está definida, solo salen correos a esas
+  // direcciones. Sirve para probar un flujo en producción sin poder escribir a un cliente
+  // real (26/12/2026). Sin la variable no cambia nada. No se registra a quién iba.
+  const porAllowlist = filtrarPorAllowlist(payload.to, process.env.MAIL_ALLOWLIST);
+  if (porAllowlist.bloqueados.length) {
+    console.log(`[EMAIL] NO enviado (MAIL_ALLOWLIST): «${payload.subject}» (${porAllowlist.bloqueados.length} destinatario/s fuera de la lista)`);
+    if (!porAllowlist.permitidos.length) {
+      return { status: 'sent', attempts: 0, messageId: 'allowlist-bloqueado' };
+    }
+    payload = { ...payload, to: porAllowlist.permitidos.join(', ') };
   }
   await ensureVerified();
 

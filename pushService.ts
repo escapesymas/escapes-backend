@@ -465,16 +465,20 @@ export async function notifyAbandonedCart(cart: { id: number; customerName?: str
   });
 }
 
-export async function notifyDropshippingStatus(info: { orderId: number; status: string; trackingNumber?: string }) {
+export async function notifyDropshippingStatus(info: { orderId: number; status: string; trackingNumber?: string; motivo?: string }) {
   const titles: Record<string, string> = {
     pending_bihr: `📤 Pedido #${info.orderId} enviado a Bihr`,
     shipped: `📦 Bihr ha enviado el pedido #${info.orderId}`,
     cancelled: `⚠️ Bihr ha cancelado el pedido #${info.orderId}`,
+    error: `⚠️ Bihr no ha podido preparar el pedido #${info.orderId}`,
   };
+  // El motivo concreto (lo que ha dicho Bihr) se recorta: un aviso de móvil no admite textos largos.
+  const motivo = info.motivo ? `${info.motivo.slice(0, 140)}${info.motivo.length > 140 ? '…' : ''} ` : '';
   const bodies: Record<string, string> = {
     pending_bihr: 'Esperando a que Bihr lo prepare y envíe.',
     shipped: info.trackingNumber ? `Seguimiento: ${info.trackingNumber}. El cliente ya tiene el correo.` : 'Ya está en camino.',
-    cancelled: 'Revisa el pedido: hay que buscar alternativa o reembolsar.',
+    cancelled: `${motivo}Revisa el pedido: hay que buscar alternativa o reembolsar.`,
+    error: `${motivo}Revisa el pedido en el panel.`,
   };
   await sendNotificationToAll({
     title: titles[info.status] || `⚠️ Incidencia Bihr · pedido #${info.orderId}`,
@@ -483,6 +487,19 @@ export async function notifyDropshippingStatus(info: { orderId: number; status: 
     category: 'dropshipping_status',
     tag: `order-${info.orderId}-bihr`,
     data: { orderId: info.orderId },
+  });
+}
+
+/** Aviso diario: pedidos ya cobrados que siguen sin pedir a Bihr (26/12/2026). */
+export async function notifyPagadosSinBihr(pedidos: Array<{ id: number; total: number }>) {
+  const ids = pedidos.map((p) => `#${p.id}`);
+  const euros = pedidos.reduce((s, p) => s + (Number(p.total) || 0), 0) / 100;
+  await sendNotificationToAll({
+    title: `📦 ${ids.length} ${ids.length === 1 ? 'pedido pagado' : 'pedidos pagados'} sin pedir a Bihr`,
+    body: `${ids.slice(0, 6).join(', ')}${ids.length > 6 ? '…' : ''} · ${euros.toFixed(2).replace('.', ',')} € en total`,
+    url: adminUrl('orders'),
+    category: 'dropshipping_status',
+    tag: 'pagados-sin-bihr',
   });
 }
 

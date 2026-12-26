@@ -3282,8 +3282,48 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
         return res.json(result);
       }
 
+      // Tablero de pedidos (Kanban del panel): una sola consulta con lo justo para
+      // pintar las tarjetas. `orders-list` hace una consulta por pedido y no sirve
+      // para refrescar cada pocos segundos (26/12/2026).
+      case 'orders-board': {
+        const { days = '120', limit = '400' } = req.query as any;
+        const d = Math.min(Math.max(parseIntSafe(days) || 120, 1), 400);
+        const lim = Math.min(parseIntSafe(limit) || 400, 500);
+        const r = await db.execute(sql`
+          SELECT o.id, o.status, o.total, o.created_at, o.paid_at, o.shipping_data,
+                 o.dropshipping_status, o.bihr_cart_id, o.bihr_cart_status, o.bihr_delivery_mode_ok,
+                 o.tracking_number, o.refunded_amount,
+                 (SELECT count(*) FROM order_items oi WHERE oi.order_id = o.id)::int AS lineas
+          FROM orders o
+          WHERE o.created_at >= NOW() - (${d}::int * INTERVAL '1 day')
+          ORDER BY o.created_at DESC
+          LIMIT ${lim}
+        `);
+        const tarjetas = r.rows.map((o: any) => {
+          let sd: any = {};
+          try { sd = o.shipping_data ? JSON.parse(o.shipping_data) : {}; } catch { sd = {}; }
+          return {
+            id: o.id,
+            status: o.status,
+            total: o.total,
+            createdAt: o.created_at,
+            paidAt: o.paid_at ? new Date(o.paid_at).toISOString() : null,
+            nombre: `${sd.firstName || ''} ${sd.lastName || ''}`.trim(),
+            email: sd.email || '',
+            dropshippingStatus: o.dropshipping_status || 'not_sent',
+            bihrCartId: o.bihr_cart_id || null,
+            bihrCartStatus: o.bihr_cart_status || null,
+            bihrDeliveryModeOk: o.bihr_delivery_mode_ok,
+            trackingNumber: o.tracking_number || null,
+            refundedAmount: Number(o.refunded_amount) || 0,
+            lineas: Number(o.lineas) || 0,
+          };
+        });
+        return res.json({ orders: tarjetas, generado: new Date().toISOString() });
+      }
+
       case 'orders-list': {
-        const { limit = '50', page = '1', status } = req.query as any;
+        const { limit = '50', page = '1', status, orderId } = req.query as any;
         const lim = Math.min(parseIntSafe(limit) || 50, 200);
         const p = parseIntSafe(page) || 1;
         const offset = (p - 1) * lim;
@@ -3291,6 +3331,10 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
         let statusFilter = sql``;
         if (status && status !== 'all') {
           statusFilter = sql` WHERE status = ${status}`;
+        }
+        // Un pedido concreto: lo usa el tablero de pedidos para abrir el detalle sin recargar la lista entera.
+        if (orderId) {
+          statusFilter = sql` WHERE id = ${parseIntSafe(orderId)}`;
         }
 
         const countRes = await db.execute(sql`SELECT count(*) as total FROM orders${statusFilter}`);
@@ -6512,6 +6556,20 @@ async function dailyBihrDirect() {
 scheduleJob('bihr-entrega-directa', () => {
   dailyBihrDirect().catch((e) => console.error('[BIHR DIRECT ERROR]:', e.message));
 }, 10 * 60_000);
+
+// Vigilancia de Bihr (26/12/2026): avisa al móvil si Bihr cancela una petición o si un
+// pedido se queda pagado sin pedir al proveedor. Solo lectura hacia Bihr.
+scheduleJob('bihr-vigilancia', () => {
+  import('./lib/bihr-watch.js')
+    .then((m) => m.vigilarPeticionesBihr())
+    .catch((e) => console.error('[BIHR WATCH ERROR]:', e?.message || e));
+}, 10 * 60_000);
+
+scheduleJob('bihr-pagados-sin-enviar', () => {
+  import('./lib/bihr-watch.js')
+    .then((m) => m.avisarPagadosSinEnviar())
+    .catch((e) => console.error('[BIHR SIN ENVIAR ERROR]:', e?.message || e));
+}, 30 * 60_000);
 
 // Descripciones del proveedor en inglés: se traducen poco a poco (lib/description-translation.ts); después,
 // las de las fichas que el fabricante no describe se montan con sus datos (lib/attribute-descriptions.ts).
