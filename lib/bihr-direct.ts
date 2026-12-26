@@ -47,13 +47,24 @@ async function v3Token(): Promise<string> {
   const form = new URLSearchParams();
   form.append('UserName', BIHR_USERNAME);
   form.append('PassWord', BIHR_MACKEY);
-  const res = await fetch(`${BIHR_API_BASE}/api/v3/Authentication/Token`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: form.toString(),
-    signal: AbortSignal.timeout(30000),
-  });
-  if (!res.ok) throw new Error(`Bihr v3: no se pudo iniciar sesión (${res.status})`);
+  // El endpoint del token de Bihr tarda a veces más de medio minuto: se le da margen y un reintento.
+  let res: Response | null = null;
+  for (let intento = 1; intento <= 2 && !res; intento++) {
+    try {
+      const r = await fetch(`${BIHR_API_BASE}/api/v3/Authentication/Token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: form.toString(),
+        signal: AbortSignal.timeout(90000),
+      });
+      if (r.ok) res = r;
+      else if (intento === 2) throw new Error(`Bihr v3: no se pudo iniciar sesión (${r.status})`);
+    } catch (e: any) {
+      if (intento === 2) throw e;
+      await new Promise((r2) => setTimeout(r2, 10000));
+    }
+  }
+  if (!res) throw new Error('Bihr v3: no se pudo iniciar sesión');
   const j: any = await res.json().catch(() => ({}));
   const token = j.access_token || j.token || j.Token || j.bearerToken;
   if (!token) throw new Error('Bihr v3: la respuesta no trae token');
@@ -86,7 +97,7 @@ async function descargarCatalogoProducts(): Promise<string> {
     await dormir(5000);
     const est = await fetch(`${BIHR_API_BASE}/api/v3/Catalogs/Request/${encodeURIComponent(requestId)}`, {
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(60000),
     });
     if (!est.ok) continue;
     const j: any = await est.json().catch(() => ({}));
@@ -105,8 +116,16 @@ async function descargarCatalogoProducts(): Promise<string> {
     signal: AbortSignal.timeout(600000),
   });
   if (!res.ok) throw new Error(`Bihr v3: no se pudo descargar el catálogo (${res.status})`);
-  const buf = Buffer.from(await res.arrayBuffer());
-  fs.writeFileSync(zipPath, buf);
+  // El catálogo pesa cientos de MB: se guarda por trozos, sin cargarlo entero en memoria.
+  const salida = fs.createWriteStream(zipPath);
+  const lector = res.body?.getReader();
+  if (!lector) throw new Error('Bihr v3: la descarga del catálogo no trae contenido');
+  for (;;) {
+    const { done, value } = await lector.read();
+    if (done) break;
+    if (!salida.write(Buffer.from(value))) await new Promise<void>((r2) => salida.once('drain', () => r2()));
+  }
+  await new Promise<void>((r2, err) => salida.end((e?: Error | null) => (e ? err(e) : r2())));
 
   await execAsync(`unzip -o "${zipPath}" -d "${dir}"`);
   const csvs = fs.readdirSync(dir).filter((f) => f.toLowerCase().endsWith('.csv'));
