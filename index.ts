@@ -4010,11 +4010,11 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
         }
       }
 
-      // Tareas pendientes del equipo (27/12/2026): tablero por estado y calendario por fecha.
+      // Tareas pendientes del equipo (27/12/2026): tablero por estado y calendario por fecha y hora.
       case 'tasks': {
         const prioridades = ['alta', 'media', 'baja'];
         const estados = ['pendiente', 'en_curso', 'hecha'];
-        // Una fecha de calendario ('YYYY-MM-DD') o null si la tarea no lleva fecha.
+        // Una fecha de calendario ('YYYY-MM-DD') o null si no lleva fecha.
         const fechaISO = (v: any): string | null => {
           const s = String(v ?? '').trim();
           return /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(new Date(`${s}T00:00:00Z`).getTime()) ? s : null;
@@ -4023,6 +4023,9 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
           const d = v ? new Date(v) : null;
           return d && !isNaN(d.getTime()) ? d.toISOString() : null;
         };
+        // La antelación del recordatorio en minutos (null = sin recordatorio), con tope de una semana.
+        const minutosDe = (v: any): number | null =>
+          v === null || v === undefined || v === '' ? null : Math.min(Math.max(parseIntSafe(v) || 0, 0), 10080);
         const fila = (t: any) => ({
           id: Number(t.id),
           title: t.title,
@@ -4031,6 +4034,10 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
           priority: t.priority,
           status: t.status,
           dueDate: t.due_date || null,
+          dueTime: t.due_time || null,
+          reminderMinutes: t.reminder_minutes ?? null,
+          reminderAt: aISO(t.reminder_at),
+          reminderSentAt: aISO(t.reminder_sent_at),
           doneAt: aISO(t.done_at),
           createdAt: aISO(t.created_at),
         });
@@ -4038,10 +4045,12 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
         if (req.method === 'GET') {
           const r = await db.execute(sql`
             SELECT id, title, detail, area, priority, status,
-                   to_char(due_date, 'YYYY-MM-DD') AS due_date, done_at, created_at
+                   to_char(due_date, 'YYYY-MM-DD') AS due_date, to_char(due_time, 'HH24:MI') AS due_time,
+                   reminder_minutes, reminder_at, reminder_sent_at, done_at, created_at
             FROM tasks
             ORDER BY (status = 'hecha'),
                      due_date NULLS LAST,
+                     due_time NULLS LAST,
                      CASE priority WHEN 'alta' THEN 0 WHEN 'media' THEN 1 ELSE 2 END,
                      id DESC
           `);
@@ -4049,31 +4058,40 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
         }
 
         if (req.method === 'POST') {
-          const { title, detail, area, priority, due_date } = req.body || {};
+          const { title, detail, area, priority, due_date, due_time, reminder_minutes } = req.body || {};
           const t = String(title || '').trim().slice(0, 200);
           if (!t) return res.status(400).json({ error: 'Falta el título de la tarea' });
+          const fecha = fechaISO(due_date);
+          if (!fecha) return res.status(400).json({ error: 'Falta la fecha de la tarea' });
+          const { calcularRecordatorio, horaValida } = await import('./lib/task-reminders.js');
+          const hora = String(due_time || '09:00').trim();
+          if (!horaValida(hora)) return res.status(400).json({ error: 'La hora no es válida' });
+          const minutos = minutosDe(reminder_minutes);
           const d = String(detail || '').trim().slice(0, 2000);
           const a = String(area || '').trim().slice(0, 60) || 'General';
           const p = prioridades.includes(priority) ? priority : 'media';
+          const aviso = calcularRecordatorio(fecha, hora, minutos);
           const r = await db.execute(sql`
-            INSERT INTO tasks (title, detail, area, priority, due_date)
-            VALUES (${t}, ${d}, ${a}, ${p}, ${fechaISO(due_date)}::date)
+            INSERT INTO tasks (title, detail, area, priority, due_date, due_time, reminder_minutes, reminder_at)
+            VALUES (${t}, ${d}, ${a}, ${p}, ${fecha}::date, ${hora}::time, ${minutos}, ${aviso})
             RETURNING id
           `);
           return res.json({ success: true, id: Number(r.rows[0]?.id) });
         }
 
         if (req.method === 'PATCH') {
-          const { id, title, detail, area, priority, status, due_date } = req.body || {};
+          const { id, title, detail, area, priority, status, due_date, due_time, reminder_minutes } = req.body || {};
           const idInt = parseIntSafe(id);
           if (!idInt) return res.status(400).json({ error: 'Falta la tarea' });
           const prev = await db.execute(sql`
             SELECT id, title, detail, area, priority, status,
-                   to_char(due_date, 'YYYY-MM-DD') AS due_date, done_at
+                   to_char(due_date, 'YYYY-MM-DD') AS due_date, to_char(due_time, 'HH24:MI') AS due_time,
+                   reminder_minutes, reminder_sent_at, done_at
             FROM tasks WHERE id = ${idInt}
           `);
           if (!prev.rows.length) return res.status(404).json({ error: 'Tarea no encontrada' });
           const t = prev.rows[0] as any;
+          const { calcularRecordatorio, horaValida } = await import('./lib/task-reminders.js');
 
           const nuevoTitulo = title !== undefined ? (String(title).trim().slice(0, 200) || t.title) : t.title;
           const nuevoDetalle = detail !== undefined ? String(detail).trim().slice(0, 2000) : t.detail;
@@ -4081,17 +4099,31 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
           const nuevaPrioridad = prioridades.includes(priority) ? priority : t.priority;
           const nuevoEstado = estados.includes(status) ? status : t.status;
           const nuevaFecha = due_date !== undefined ? fechaISO(due_date) : (t.due_date || null);
-          // «done_at» solo cambia cuando cambia el estado: al editar una tarea ya hecha no se pierde su fecha.
+          if (!nuevaFecha) return res.status(400).json({ error: 'Falta la fecha de la tarea' });
+          const horaPrevia = t.due_time || '09:00';
+          const nuevaHora = due_time !== undefined ? String(due_time || '').trim() : horaPrevia;
+          if (!horaValida(nuevaHora)) return res.status(400).json({ error: 'La hora no es válida' });
+          const minutosPrevios = t.reminder_minutes ?? null;
+          const nuevosMinutos = reminder_minutes !== undefined ? minutosDe(reminder_minutes) : minutosPrevios;
+
+          // Si cambia la fecha, la hora o la antelación, el recordatorio se recalcula y se vuelve a avisar.
+          const cambiaAviso = nuevaFecha !== (t.due_date || null) || nuevaHora !== horaPrevia || nuevosMinutos !== minutosPrevios;
+          const nuevoAviso = calcularRecordatorio(nuevaFecha, nuevaHora, nuevosMinutos);
           const cambiaEstado = nuevoEstado !== t.status;
-          const hecho = nuevoEstado === 'hecha'
-            ? (cambiaEstado ? new Date() : t.done_at)
-            : null;
+          // «done_at» solo cambia cuando cambia el estado: al editar una tarea ya hecha no se pierde su fecha.
+          const hecho = nuevoEstado === 'hecha' ? (cambiaEstado ? new Date() : t.done_at) : null;
+          // Reabierta y con un aviso aún por llegar: se vuelve a avisar.
+          const reabre = cambiaEstado && t.status === 'hecha' && nuevoEstado !== 'hecha'
+            && Boolean(nuevoAviso) && nuevoAviso!.getTime() > Date.now();
+          const avisoEnviado = (cambiaAviso || reabre) ? null : t.reminder_sent_at;
 
           await db.execute(sql`
             UPDATE tasks
             SET title = ${nuevoTitulo}, detail = ${nuevoDetalle}, area = ${nuevaArea},
                 priority = ${nuevaPrioridad}, status = ${nuevoEstado},
-                due_date = ${nuevaFecha}::date, done_at = ${hecho}, updated_at = NOW()
+                due_date = ${nuevaFecha}::date, due_time = ${nuevaHora}::time,
+                reminder_minutes = ${nuevosMinutos}, reminder_at = ${nuevoAviso}, reminder_sent_at = ${avisoEnviado},
+                done_at = ${hecho}, updated_at = NOW()
             WHERE id = ${idInt}
           `);
           return res.json({ success: true });
@@ -6667,6 +6699,13 @@ scheduleJob('bihr-entrega-directa', () => {
 
 // Vigilancia de Bihr (26/12/2026): avisa al móvil si Bihr cancela una petición o si un
 // pedido se queda pagado sin pedir al proveedor. Solo lectura hacia Bihr.
+// Recordatorios de las tareas: cada minuto se mira si alguna ya toca (27/12/2026).
+scheduleJob('tareas-recordatorios', () => {
+  import('./lib/task-reminders.js')
+    .then((m) => m.enviarRecordatorios())
+    .catch((e) => console.error('[TAREAS RECORDATORIO ERROR]:', e?.message || e));
+}, 60_000);
+
 scheduleJob('bihr-vigilancia', () => {
   import('./lib/bihr-watch.js')
     .then((m) => m.vigilarPeticionesBihr())

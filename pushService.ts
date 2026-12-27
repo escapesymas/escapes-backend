@@ -34,6 +34,7 @@ export const NOTIFICATION_CATEGORIES = [
   { key: 'payment_failed', label: 'Pagos con problemas', description: 'Pagos rechazados o con importe distinto al del pedido', urgent: true },
   { key: 'refund', label: 'Reembolsos', description: 'Solicitudes de los clientes y reembolsos realizados', urgent: true },
   { key: 'order_message', label: 'Mensajes de pedidos', description: 'Respuestas de los clientes a las notas de su pedido, desde su cuenta', urgent: true },
+  { key: 'task_reminder', label: 'Recordatorios de tareas', description: 'Avisos de las tareas que tocan por fecha y hora', urgent: true },
   { key: 'dropshipping_status', label: 'Envíos con Bihr', description: 'Pedidos enviados a Bihr, enviados por Bihr e incidencias', urgent: false },
   { key: 'chat', label: 'Chat con clientes', description: 'Clientes que piden hablar con un asesor y sus mensajes', urgent: true },
   { key: 'contact', label: 'Mensajes de contacto', description: 'Consultas desde el formulario de la web', urgent: true },
@@ -500,6 +501,21 @@ export async function notifyPagadosSinBihr(pedidos: Array<{ id: number; total: n
     url: adminUrl('orders'),
     category: 'dropshipping_status',
     tag: 'pagados-sin-bihr',
+  });
+}
+
+/** Recordatorio de una tarea que toca (27/12/2026). */
+export async function notifyTaskReminder(t: { id: number; title: string; area: string; dueDate: string | null; dueTime: string | null }) {
+  const [y, m, d] = (t.dueDate || '').split('-');
+  const fecha = y && m && d ? `${d}/${m}/${y}` : '';
+  const cuando = [fecha, t.dueTime].filter(Boolean).join(' a las ');
+  await sendNotificationToAll({
+    title: `⏰ ${t.title.slice(0, 80)}`,
+    body: `${cuando ? `Toca el ${cuando}` : 'Toca ahora'}${t.area ? ` · ${t.area}` : ''}`.slice(0, 200),
+    url: adminUrl('tasks'),
+    category: 'task_reminder',
+    tag: `task-${t.id}`,
+    data: { taskId: t.id },
   });
 }
 
