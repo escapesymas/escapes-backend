@@ -504,6 +504,17 @@ export async function notifyPagadosSinBihr(pedidos: Array<{ id: number; total: n
   });
 }
 
+/** Aviso de un festivo con pedidos pagados sin enviar (27/12/2026). */
+export async function notifyFestivo(info: { nombre: string; pedidos: number; detalle: string }) {
+  await sendNotificationToAll({
+    title: `📅 Festivo: ${info.nombre}`,
+    body: `${info.pedidos} pedido(s) pagado(s) sin enviar (${info.detalle}). Revisa la tarea del panel: quizá haya que avisar a los clientes.`,
+    url: adminUrl('tasks'),
+    category: 'task_reminder',
+    tag: 'festivo-pedidos',
+  });
+}
+
 /** Recordatorio de una tarea que toca (27/12/2026). */
 export async function notifyTaskReminder(t: { id: number; title: string; area: string; dueDate: string | null; dueTime: string | null }) {
   const [y, m, d] = (t.dueDate || '').split('-');

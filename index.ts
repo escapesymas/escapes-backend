@@ -6700,6 +6700,14 @@ scheduleJob('bihr-entrega-directa', () => {
 // Vigilancia de Bihr (26/12/2026): avisa al móvil si Bihr cancela una petición o si un
 // pedido se queda pagado sin pedir al proveedor. Solo lectura hacia Bihr.
 // Recordatorios de las tareas: cada minuto se mira si alguna ya toca (27/12/2026).
+// Festivos: si mañana (o hoy) es festivo y hay pedidos pagados sin enviar, se crea
+// una tarea en el panel para decidir si hay que avisar a los clientes (27/12/2026).
+scheduleJob('festivos', () => {
+  import('./lib/festivos.js')
+    .then((m) => m.comprobarFestivos())
+    .catch((e) => console.error('[FESTIVOS ERROR]:', e?.message || e));
+}, 30 * 60_000);
+
 scheduleJob('tareas-recordatorios', () => {
   import('./lib/task-reminders.js')
     .then((m) => m.enviarRecordatorios())

@@ -27,7 +27,7 @@ ALLOW=(
   products product_links product_variation_attributes product_variations
   product_attributes product_attribute_terms attribute_descriptions description_translations name_translations
   categories tags vehicle_models vehicle_brands brand_logos pricing_rules promotions
-  shipping_methods shipping_zones tax_rules catalog_meta schema_migrations
+  shipping_methods shipping_zones tax_rules catalog_meta schema_migrations order_note_templates
 )
 # ── Tablas que se crean VACÍAS: clientes, pedidos, chats, avisos, cuentas, secretos y copias de seguridad ─────────
 DENY=(
@@ -36,7 +36,7 @@ DENY=(
   carts chat_agents chat_conversations chat_messages chat_orders chat_quick_replies commission_payouts coupons customer_notes
   email_open_tracking email_send_queue garage image_regen_state invoices moto_alert_optout
   moto_alert_seen moto_alerts order_items order_notes order_status_log orders processed_events product_reviews
-  push_subscriptions refund_requests seo_autolinks social_content_calendar
+  push_subscriptions refund_requests seo_autolinks social_content_calendar tasks visitor_sources
   staff_devices staff_mfa staff_passkeys stock_notifications stripe_webhook_events stripe_webhook_retry_queue users
 )
 # Vistas materializadas que hay que rellenar después de cargar los datos.
