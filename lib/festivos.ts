@@ -98,10 +98,22 @@ export async function comprobarFestivos(): Promise<number> {
     `Festivo: ${festivo.nombre} (${festivo.fecha}). Hay ${ids.length} pedido(s) pagado(s) sin enviar al cliente: ${ids.join(', ')}. ` +
     `Si el almacén no va a tramitarlos, avisa a los clientes con el mensaje predefinido «Festivo antes del fin de semana» (notas del pedido).`;
 
+  // Con `pool.query` los valores van como parámetros ($1, $2…): si se interpolan en
+  // el texto, una coma o dos puntos en el título rompe la consulta (27/12/2026).
   await pool.query(
     `INSERT INTO tasks (title, detail, area, priority, status, due_date, due_time, reminder_minutes, reminder_at)
-     VALUES (${'Festivo: avisar a los clientes de los pedidos pendientes'}, ${detalle}, ${'Clientes'}, ${'alta'}, ${'pendiente'},
-             ${hoy}::date, ${hora}::time, 0, ${aviso})`
+     VALUES ($1, $2, $3, $4, $5, $6::date, $7::time, $8, $9)`,
+    [
+      'Festivo: avisar a los clientes de los pedidos pendientes',
+      detalle,
+      'Clientes',
+      'alta',
+      'pendiente',
+      hoy,
+      hora,
+      0,
+      aviso,
+    ]
   );
   await marcarHecho(clave);
 
