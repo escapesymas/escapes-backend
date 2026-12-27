@@ -4010,6 +4010,104 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
         }
       }
 
+      // Tareas pendientes del equipo (27/12/2026): tablero por estado y calendario por fecha.
+      case 'tasks': {
+        const prioridades = ['alta', 'media', 'baja'];
+        const estados = ['pendiente', 'en_curso', 'hecha'];
+        // Una fecha de calendario ('YYYY-MM-DD') o null si la tarea no lleva fecha.
+        const fechaISO = (v: any): string | null => {
+          const s = String(v ?? '').trim();
+          return /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(new Date(`${s}T00:00:00Z`).getTime()) ? s : null;
+        };
+        const aISO = (v: any): string | null => {
+          const d = v ? new Date(v) : null;
+          return d && !isNaN(d.getTime()) ? d.toISOString() : null;
+        };
+        const fila = (t: any) => ({
+          id: Number(t.id),
+          title: t.title,
+          detail: t.detail,
+          area: t.area,
+          priority: t.priority,
+          status: t.status,
+          dueDate: t.due_date || null,
+          doneAt: aISO(t.done_at),
+          createdAt: aISO(t.created_at),
+        });
+
+        if (req.method === 'GET') {
+          const r = await db.execute(sql`
+            SELECT id, title, detail, area, priority, status,
+                   to_char(due_date, 'YYYY-MM-DD') AS due_date, done_at, created_at
+            FROM tasks
+            ORDER BY (status = 'hecha'),
+                     due_date NULLS LAST,
+                     CASE priority WHEN 'alta' THEN 0 WHEN 'media' THEN 1 ELSE 2 END,
+                     id DESC
+          `);
+          return res.json(r.rows.map(fila));
+        }
+
+        if (req.method === 'POST') {
+          const { title, detail, area, priority, due_date } = req.body || {};
+          const t = String(title || '').trim().slice(0, 200);
+          if (!t) return res.status(400).json({ error: 'Falta el título de la tarea' });
+          const d = String(detail || '').trim().slice(0, 2000);
+          const a = String(area || '').trim().slice(0, 60) || 'General';
+          const p = prioridades.includes(priority) ? priority : 'media';
+          const r = await db.execute(sql`
+            INSERT INTO tasks (title, detail, area, priority, due_date)
+            VALUES (${t}, ${d}, ${a}, ${p}, ${fechaISO(due_date)}::date)
+            RETURNING id
+          `);
+          return res.json({ success: true, id: Number(r.rows[0]?.id) });
+        }
+
+        if (req.method === 'PATCH') {
+          const { id, title, detail, area, priority, status, due_date } = req.body || {};
+          const idInt = parseIntSafe(id);
+          if (!idInt) return res.status(400).json({ error: 'Falta la tarea' });
+          const prev = await db.execute(sql`
+            SELECT id, title, detail, area, priority, status,
+                   to_char(due_date, 'YYYY-MM-DD') AS due_date, done_at
+            FROM tasks WHERE id = ${idInt}
+          `);
+          if (!prev.rows.length) return res.status(404).json({ error: 'Tarea no encontrada' });
+          const t = prev.rows[0] as any;
+
+          const nuevoTitulo = title !== undefined ? (String(title).trim().slice(0, 200) || t.title) : t.title;
+          const nuevoDetalle = detail !== undefined ? String(detail).trim().slice(0, 2000) : t.detail;
+          const nuevaArea = area !== undefined ? (String(area).trim().slice(0, 60) || 'General') : t.area;
+          const nuevaPrioridad = prioridades.includes(priority) ? priority : t.priority;
+          const nuevoEstado = estados.includes(status) ? status : t.status;
+          const nuevaFecha = due_date !== undefined ? fechaISO(due_date) : (t.due_date || null);
+          // «done_at» solo cambia cuando cambia el estado: al editar una tarea ya hecha no se pierde su fecha.
+          const cambiaEstado = nuevoEstado !== t.status;
+          const hecho = nuevoEstado === 'hecha'
+            ? (cambiaEstado ? new Date() : t.done_at)
+            : null;
+
+          await db.execute(sql`
+            UPDATE tasks
+            SET title = ${nuevoTitulo}, detail = ${nuevoDetalle}, area = ${nuevaArea},
+                priority = ${nuevaPrioridad}, status = ${nuevoEstado},
+                due_date = ${nuevaFecha}::date, done_at = ${hecho}, updated_at = NOW()
+            WHERE id = ${idInt}
+          `);
+          return res.json({ success: true });
+        }
+
+        if (req.method === 'DELETE') {
+          const id = req.query.id ?? (req.body || {}).id;
+          const idInt = parseIntSafe(id);
+          if (!idInt) return res.status(400).json({ error: 'Falta la tarea' });
+          await db.execute(sql`DELETE FROM tasks WHERE id = ${idInt}`);
+          return res.json({ success: true });
+        }
+
+        return res.status(405).end();
+      }
+
       // Mensajes predefinidos para las notas de pedido (con {{nombre}} y {{pedido}}).
       case 'order-note-templates': {
         if (req.method === 'GET') {
