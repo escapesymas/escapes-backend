@@ -75,12 +75,14 @@ export async function comprobarFestivos(): Promise<number> {
   const ya = await pool.query(`SELECT value FROM app_settings WHERE key = $1 LIMIT 1`, [clave]);
   if (ya.rows.length) return 0;
 
-  // Pedidos cobrados que todavía no se han enviado al cliente.
+  // Pedidos cobrados que todavía no se han enviado al cliente. Solo los recientes
+  // (un mes): los antiguos ya los avisa el resumen de pedidos sin pedir a Bihr.
   const pendientes = await pool.query(
     `SELECT id FROM orders
       WHERE (paid_at IS NOT NULL OR status IN ('paid', 'processing'))
         AND status NOT IN ('cancelled', 'refunded', 'partially_refunded')
         AND COALESCE(dropshipping_status, 'not_sent') NOT IN ('ordered', 'shipped')
+        AND COALESCE(paid_at, created_at) >= NOW() - INTERVAL '30 days'
       ORDER BY id`
   );
   if (!pendientes.rows.length) {
