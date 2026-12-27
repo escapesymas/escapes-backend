@@ -6643,7 +6643,17 @@ async function dailyBihrDirect() {
   const { syncBihrDirectFlag } = await import('./lib/bihr-direct.js');
   const r = await syncBihrDirectFlag();
   if (r.ok) {
-    console.log(`[BIHR DIRECT] ${r.leidas} referencias leídas, ${r.actualizadas} actualizadas, ${r.sinEntregaDirecta} sin entrega directa`);
+    console.log(`[BIHR DIRECT] ${r.leidas} referencias leídas, ${r.actualizadas} actualizadas, ${r.sinEntregaDirecta} sin entrega directa`
+      + (r.reactivados ? `, ${r.reactivados} vuelven a estar disponibles` : ''));
+    // Aviso solo si vuelven varios: un producto suelto no merece un aviso.
+    if (r.reactivados >= 5) {
+      try {
+        const { notifyBihrReactivados } = await import('./pushService.js');
+        await notifyBihrReactivados(r.reactivados, r.nombresReactivados);
+      } catch (e: any) {
+        console.error('[BIHR DIRECT PUSH ERROR]:', e?.message || e);
+      }
+    }
   } else {
     console.error('[BIHR DIRECT ERROR]:', r.motivo);
     // Se suelta la marca del día para que lo reintente en la siguiente pasada.

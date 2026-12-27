@@ -35,6 +35,10 @@ export interface BihrDirectSyncResult {
   actualizadas: number;
   /** Productos que Bihr NO entrega al cliente final. */
   sinEntregaDirecta: number;
+  /** Productos que estaban agotados por no tener entrega directa y han vuelto a estar disponibles. */
+  reactivados: number;
+  /** Los primeros nombres de los reactivados, para el aviso. */
+  nombresReactivados: string[];
   duracionMs: number;
 }
 
@@ -173,7 +177,7 @@ export function lanzarSyncBihrDirectEnSegundoPlano(): { started: boolean; enMarc
   enMarcha = true;
   syncBihrDirectFlag()
     .then((r) => { ultimo = r; })
-    .catch((e) => { ultimo = { ok: false, motivo: e?.message || String(e), leidas: 0, actualizadas: 0, sinEntregaDirecta: 0, duracionMs: 0 }; })
+    .catch((e) => { ultimo = { ok: false, motivo: e?.message || String(e), leidas: 0, actualizadas: 0, sinEntregaDirecta: 0, reactivados: 0, nombresReactivados: [], duracionMs: 0 }; })
     .finally(() => { enMarcha = false; });
   return { started: true, enMarcha: true };
 }
@@ -185,7 +189,7 @@ export function lanzarSyncBihrDirectEnSegundoPlano(): { started: boolean; enMarc
  */
 export async function syncBihrDirectFlag(): Promise<BihrDirectSyncResult> {
   const inicio = Date.now();
-  const resultado: BihrDirectSyncResult = { ok: false, leidas: 0, actualizadas: 0, sinEntregaDirecta: 0, duracionMs: 0 };
+  const resultado: BihrDirectSyncResult = { ok: false, leidas: 0, actualizadas: 0, sinEntregaDirecta: 0, reactivados: 0, nombresReactivados: [], duracionMs: 0 };
   if (isStaging()) {
     return { ...resultado, motivo: 'Entorno de pruebas: no se descarga el catálogo de Bihr' };
   }
@@ -217,6 +221,10 @@ export async function syncBihrDirectFlag(): Promise<BihrDirectSyncResult> {
     }
     resultado.leidas = valores.size;
 
+    // Los que estaban agotados por no tener entrega directa: se anotan para saber
+    // cuántos vuelven a estar disponibles después de la pasada.
+    const antes = await pool.query('SELECT id, name FROM products WHERE bihr_direct_ok IS FALSE');
+
     // Se actualiza por lotes: una transacción por lote de 1.000 referencias.
     const client = await pool.connect();
     try {
@@ -243,6 +251,16 @@ export async function syncBihrDirectFlag(): Promise<BihrDirectSyncResult> {
 
     const sin = await pool.query('SELECT count(*)::int AS n FROM products WHERE bihr_direct_ok IS FALSE');
     resultado.sinEntregaDirecta = sin.rows[0]?.n || 0;
+
+    const idsAntes = antes.rows.map((r: any) => Number(r.id));
+    if (idsAntes.length) {
+      const vueltos = await pool.query(
+        'SELECT name FROM products WHERE id = ANY($1::int[]) AND bihr_direct_ok IS TRUE ORDER BY id',
+        [idsAntes]
+      );
+      resultado.reactivados = vueltos.rows.length;
+      resultado.nombresReactivados = vueltos.rows.slice(0, 5).map((r: any) => String(r.name || ''));
+    }
     resultado.ok = true;
   } catch (e: any) {
     resultado.motivo = e?.message || String(e);

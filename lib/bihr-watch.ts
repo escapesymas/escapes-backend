@@ -31,6 +31,66 @@ function apagado(): boolean {
   return process.env.BIHR_WATCH_DISABLED === 'true';
 }
 
+/** Lo que contesta Bihr al preguntar por una petición y por su carrito (solo lo que se usa aquí). */
+export interface PeticionBihr {
+  status?: string;
+  cartId?: string;
+  orderId?: string;
+  errorMessage?: string;
+}
+export interface CarritoBihr {
+  code?: string;
+  status?: string;
+  deliveryCost?: number;
+  totalPrice?: number;
+  deliveryModePerShippingPoint?: Record<string, unknown>;
+}
+
+/** El carrito de una petición: el que trae la petición, el que ya tenía el pedido o el que aparece en el mensaje de error. */
+export function cartIdDe(peticion: PeticionBihr | null | undefined, previo?: string | null): string {
+  const directo = peticion?.cartId || previo || '';
+  if (directo) return directo;
+  const parcial = /Cart \[([0-9]+)\]/i.exec(peticion?.errorMessage || '');
+  return parcial ? parcial[1] : '';
+}
+
+export interface Diagnostico {
+  /** Bihr todavía no ha terminado con la petición: no hay que tocar nada. */
+  enCurso: boolean;
+  cancelada: boolean;
+  modoEntregaOk: boolean;
+  /** Hay que marcar el pedido como «Error en Bihr» y avisar. */
+  problema: boolean;
+  motivo: string | null;
+}
+
+/**
+ * Qué pasa con una petición de Bihr según su estado y su carrito. Es una función
+ * pura (sin Bihr ni base de datos) porque es la que decide si un pedido se marca
+ * como error y salta el aviso: conviene poder probarla.
+ */
+export function diagnosticarPeticion(
+  peticion: PeticionBihr | null | undefined,
+  carrito: CarritoBihr | null | undefined,
+  cartId: string
+): Diagnostico {
+  const estado = String(peticion?.status || '');
+  const mensaje = peticion?.errorMessage || null;
+  const enCurso = /^(queued|processing)$/i.test(estado);
+  const modoEntregaOk = Boolean(
+    carrito?.deliveryModePerShippingPoint && Object.keys(carrito.deliveryModePerShippingPoint).length > 0
+  );
+  const cancelada = /cancel|fail|error/i.test(estado) || /cancel/i.test(String(carrito?.status || ''));
+  const motivo = cancelada
+    ? (mensaje || 'Bihr ha cancelado la petición')
+    : !carrito
+      ? (cartId ? `El carrito ${cartId} ya no existe en Bihr` : 'Bihr no ha creado ningún carrito para este pedido')
+      : !modoEntregaOk
+        ? `El carrito ${carrito?.code || cartId} se ha quedado sin modo de entrega`
+        : null;
+  return { enCurso, cancelada, modoEntregaOk, problema: !enCurso && (cancelada || !carrito || !modoEntregaOk), motivo };
+}
+
 export interface ResultadoVigilancia {
   revisados: number;
   errores: number;
@@ -61,23 +121,16 @@ export async function vigilarPeticionesBihr(): Promise<ResultadoVigilancia> {
       res.revisados++;
       try {
         const peticion = await getBihrV3Request(o.bihr_request_id);
-        const estado = String(peticion?.status || '');
-        // Bihr todavía no ha terminado: no se toca nada.
-        if (/^(queued|processing)$/i.test(estado)) continue;
-
-        let cartId = peticion?.cartId || o.bihr_cart_id || '';
-        const parcial = /Cart \[([0-9]+)\]/i.exec(peticion?.errorMessage || '');
-        if (!cartId && parcial) cartId = parcial[1];
-
+        const cartId = cartIdDe(peticion, o.bihr_cart_id);
         const carrito = cartId ? await getBihrV3CartSafe(cartId) : null;
+        const diag = diagnosticarPeticion(peticion, carrito, cartId);
+        // Bihr todavía no ha terminado: no se toca nada.
+        if (diag.enCurso) continue;
+
         const mensaje = peticion?.errorMessage || null;
         // Bihr devuelve los importes en euros; en la base van en céntimos.
         const deliveryCost = carrito?.deliveryCost != null ? Math.round(Number(carrito.deliveryCost) * 100) : null;
         const total = carrito?.totalPrice != null ? Math.round(Number(carrito.totalPrice) * 100) : null;
-        const modoEntregaOk = Boolean(
-          carrito?.deliveryModePerShippingPoint && Object.keys(carrito.deliveryModePerShippingPoint).length > 0
-        );
-        const cancelada = /cancel|fail|error/i.test(estado) || /cancel/i.test(String(carrito?.status || ''));
 
         if (peticion?.orderId) {
           // Bihr ya lo convirtió en pedido: se anota por si la confirmación no llegó a guardarse.
@@ -86,26 +139,22 @@ export async function vigilarPeticionesBihr(): Promise<ResultadoVigilancia> {
                 SET bihr_order_id = $1, bihr_cart_id = COALESCE($2, bihr_cart_id), bihr_cart_status = $3,
                     bihr_message = $4, bihr_delivery_mode_ok = $5, dropshipping_status = 'ordered'
               WHERE id = $6`,
-            [peticion.orderId, carrito?.code || cartId || null, carrito?.status || estado || null, mensaje, modoEntregaOk, o.id]
+            [peticion.orderId, carrito?.code || cartId || null, carrito?.status || peticion?.status || null, mensaje, diag.modoEntregaOk, o.id]
           );
           res.ordenados++;
           continue;
         }
 
-        if (cancelada || !carrito || !modoEntregaOk) {
-          const motivo = cancelada
-            ? (mensaje || 'Bihr ha cancelado la petición')
-            : !carrito
-              ? (cartId ? `El carrito ${cartId} ya no existe en Bihr` : 'Bihr no ha creado ningún carrito para este pedido')
-              : `El carrito ${carrito?.code || cartId} se ha quedado sin modo de entrega`;
+        if (diag.problema) {
+          const motivo = diag.motivo || 'Bihr no ha podido preparar el pedido';
           await pool.query(
             `UPDATE orders
                 SET bihr_cart_id = $1, bihr_cart_status = $2, bihr_delivery_cost = $3, bihr_total = $4,
                     bihr_message = $5, bihr_delivery_mode_ok = FALSE, dropshipping_status = 'error'
               WHERE id = $6`,
-            [carrito?.code || cartId || null, carrito?.status || estado || null, deliveryCost, total, mensaje || motivo, o.id]
+            [carrito?.code || cartId || null, carrito?.status || peticion?.status || null, deliveryCost, total, mensaje || motivo, o.id]
           );
-          await avisarIncidencia(o.id, cancelada ? 'cancelled' : 'error', motivo);
+          await avisarIncidencia(o.id, diag.cancelada ? 'cancelled' : 'error', motivo);
           res.errores++;
         } else {
           // Todo en orden: se anotan los datos del carrito por si han cambiado.
@@ -114,7 +163,7 @@ export async function vigilarPeticionesBihr(): Promise<ResultadoVigilancia> {
                 SET bihr_cart_id = $1, bihr_cart_status = $2, bihr_delivery_cost = $3, bihr_total = $4,
                     bihr_message = $5, bihr_delivery_mode_ok = TRUE
               WHERE id = $6`,
-            [carrito?.code || cartId, carrito?.status || estado || null, deliveryCost, total, mensaje, o.id]
+            [carrito?.code || cartId, carrito?.status || peticion?.status || null, deliveryCost, total, mensaje, o.id]
           );
         }
       } catch (e: any) {

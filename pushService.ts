@@ -503,6 +503,17 @@ export async function notifyPagadosSinBihr(pedidos: Array<{ id: number; total: n
   });
 }
 
+/** Aviso cuando Bihr vuelve a entregar productos que estaban agotados por eso (27/12/2026). */
+export async function notifyBihrReactivados(cantidad: number, nombres: string[]) {
+  await sendNotificationToAll({
+    title: `📦 Bihr vuelve a entregar ${cantidad} ${cantidad === 1 ? 'producto' : 'productos'}`,
+    body: nombres.slice(0, 3).join(' · ') + (cantidad > 3 ? ` · +${cantidad - 3} más` : ''),
+    url: adminUrl('products'),
+    category: 'system',
+    tag: 'bihr-reactivados',
+  });
+}
+
 export async function notifyNewUser(user: { name: string; email: string }) {
   await sendNotificationToAll({
     title: '👤 Nuevo cliente registrado',
