@@ -18,7 +18,7 @@ vi.mock('./catalog.js', () => ({
 vi.mock('./webSearch.js', () => ({ isTechSpecQuery: vi.fn(() => false), searchMotorcycleTechSpecs: vi.fn(async () => '') }));
 vi.mock('../lib/order-pricing.js', () => ({ ORDER_TIERS: [], MAX_EXTRA_DISCOUNT_PERCENT: 10 }));
 
-const { generateReply, buildSystemPrompt, humanSupportRules } = await import('./index.js');
+const { generateReply, buildSystemPrompt, humanSupportRules, maintenanceReply, aiMaintenanceOn } = await import('./index.js');
 
 const reply = (content: string, finish = 'stop') => ({ choices: [{ message: { content }, finish_reason: finish }], usage: { total_tokens: 10 } });
 const history = [{ role: 'user' as const, content: 'pastillas para mi moto' }];
@@ -100,5 +100,32 @@ describe('atención humana para visitantes sin cuenta', () => {
 
   it('con sesión no se menciona la cuenta', () => {
     expect(humanSupportRules(status, false)).not.toMatch(/necesitas una cuenta/);
+  });
+});
+
+describe('modo mantenimiento', () => {
+  const base: any = { mode: 'on', hoursText: 'L-V 10-18', nextOpen: 'mañana a las 10:00' };
+  it('con asesor conectado recomienda hablar con él', () => {
+    const t = maintenanceReply({ ...base, available: true, agentName: 'Ana' });
+    expect(t).toMatch(/mantenimiento/);
+    expect(t).toMatch(/asesor/);
+  });
+  it('sin asesor da el horario y deja dejar mensaje', () => {
+    const t = maintenanceReply({ ...base, available: false });
+    expect(t).toMatch(/dejarnos tu mensaje/);
+    expect(t).toMatch(/L-V 10-18/);
+  });
+  it('sin datos de soporte remite al correo', () => {
+    expect(maintenanceReply(null)).toMatch(/info@escapesymas\.com/);
+  });
+  it('está activo salvo CHAT_AI_MAINTENANCE=off con clave', () => {
+    const k = process.env.MINIMAX_API_KEY, m = process.env.CHAT_AI_MAINTENANCE;
+    process.env.MINIMAX_API_KEY = 'x';
+    delete process.env.CHAT_AI_MAINTENANCE;
+    expect(aiMaintenanceOn()).toBe(true);
+    process.env.CHAT_AI_MAINTENANCE = 'off';
+    expect(aiMaintenanceOn()).toBe(false);
+    if (k === undefined) delete process.env.MINIMAX_API_KEY; else process.env.MINIMAX_API_KEY = k;
+    if (m === undefined) delete process.env.CHAT_AI_MAINTENANCE; else process.env.CHAT_AI_MAINTENANCE = m;
   });
 });

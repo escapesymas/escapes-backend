@@ -197,6 +197,25 @@ async function anonymousDailyAllowed(ip: string): Promise<boolean> {
   }
 }
 
+/**
+ * Modo mantenimiento (28/12/2026, sin saldo en MiniMax): el asistente no llama a la IA y responde siempre con un texto fijo que
+ * recomienda hablar con un asesor. Está ACTIVO salvo que se ponga CHAT_AI_MAINTENANCE=off en Coolify (cuando haya saldo otra vez).
+ * También se aplica si falta MINIMAX_API_KEY.
+ */
+export function aiMaintenanceOn(): boolean {
+  return process.env.CHAT_AI_MAINTENANCE !== 'off' || !process.env.MINIMAX_API_KEY;
+}
+
+/** Texto fijo del modo mantenimiento, según haya o no asesor conectado. */
+export function maintenanceReply(support: SupportStatus | null): string {
+  const base = 'Ahora mismo el ayudante IA está en mantenimiento y no puedo responderte.';
+  if (support?.available) return `${base} Te recomiendo hablar con un asesor: ahora hay uno conectado y te atenderá encantado.`;
+  if (support && support.mode !== 'off') {
+    return `${base} Te recomiendo hablar con un asesor. Ahora no hay ninguno conectado (horario: ${support.hoursText}${support.nextOpen ? `; volvemos ${support.nextOpen}` : ''}), pero puedes dejarnos tu mensaje y te responderemos en cuanto nos conectemos. También puedes escribirnos a info@escapesymas.com.`;
+  }
+  return `${base} Te recomiendo escribirnos a info@escapesymas.com y un asesor te ayudará lo antes posible.`;
+}
+
 const ANON_CONTEXT = 'Visitante sin sesión iniciada: no tienes acceso a sus pedidos ni a su garaje. Atiéndele igual en catálogo, compatibilidades, envíos, pagos y devoluciones.';
 
 /**
@@ -336,9 +355,17 @@ export async function chatHandler(req: Request, res: Response) {
     return res.end();
   }
 
-  if (!process.env.MINIMAX_API_KEY) {
-    console.error('[chatbot] MINIMAX_API_KEY missing');
-    return res.status(503).json({ error: 'El asistente IA no está configurado todavía.' });
+  if (aiMaintenanceOn()) {
+    const supportNow = await supportStatus().catch(() => null);
+    const text = maintenanceReply(supportNow);
+    logRequest(who, cleanInput, 'ok', 'mantenimiento');
+    logAiTurn(sessionKey, userId, { question: cleanInput, answer: text, outcome: 'maintenance', offeredHuman: true });
+    startStream();
+    send({ delta: text });
+    if (supportNow?.available) send({ offerHuman: true, agentName: supportNow.agentName });
+    else if (supportNow && supportNow.mode !== 'off') send({ offerMessage: true, hoursText: supportNow.hoursText, nextOpen: supportNow.nextOpen });
+    send({ done: true });
+    return res.end();
   }
 
   const t0 = Date.now();
@@ -424,11 +451,11 @@ export async function chatHandler(req: Request, res: Response) {
     logRequest(who, cleanInput, 'error', err.message?.slice(0, 80));
     logAiTurn(sessionKey, userId, { question: cleanInput, answer: '(el asistente no respondió)', outcome: 'error' });
     if (!res.headersSent) {
-      return res.status(502).json({ error: 'El asistente IA no responde ahora mismo. Inténtalo en unos minutos.' });
+      return res.status(502).json({ error: 'El asistente IA está en mantenimiento. Escríbenos a info@escapesymas.com o habla con un asesor.' });
     }
     // Ya se había empezado a responder: en vez de un error seco, una disculpa con la salida de siempre (asesor o mensaje).
     try {
-      send({ delta: 'Perdona, ahora mismo no puedo responderte. Inténtalo de nuevo en un momento o escríbenos a info@escapesymas.com y te ayudamos.' });
+      send({ delta: maintenanceReply(support) });
       if (support?.available) send({ offerHuman: true, agentName: support.agentName });
       else if (support && support.mode !== 'off') send({ offerMessage: true, hoursText: support.hoursText, nextOpen: support.nextOpen });
       send({ done: true });
@@ -450,5 +477,5 @@ function verifyChatJWT(token: string): ChatUser | null {
 
 export function chatHealthHandler(_req: Request, res: Response) {
   // Sin detalles internos (modelo, claves): solo si está operativo.
-  res.json({ status: process.env.MINIMAX_API_KEY ? 'ok' : 'unconfigured' });
+  res.json({ status: aiMaintenanceOn() ? 'maintenance' : 'ok' });
 }
