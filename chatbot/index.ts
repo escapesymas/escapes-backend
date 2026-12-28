@@ -206,7 +206,13 @@ export function aiMaintenanceOn(): boolean {
 }
 
 /** Texto fijo del modo mantenimiento, según haya o no asesor conectado. */
-export function maintenanceReply(support: SupportStatus | null): string {
+export function maintenanceReply(support: SupportStatus | null, portugues = false): string {
+  if (portugues) {
+    const aviso = 'De momento o assistente de IA está em manutenção e não posso responder-lhe.';
+    if (support?.available) return `${aviso} Recomendo que fale com um assessor: há um ligado neste momento e terá todo o gosto em ajudar.`;
+    if (support && support.mode !== 'off') return `${aviso} Neste momento não há nenhum assessor ligado, mas pode deixar-nos a sua mensagem ou escrever para info@escapesymas.com.`;
+    return `${aviso} Escreva-nos para info@escapesymas.com e um assessor ajudá-lo-á o mais depressa possível.`;
+  }
   const base = 'Ahora mismo el ayudante IA está en mantenimiento y no puedo responderte.';
   if (support?.available) return `${base} Te recomiendo hablar con un asesor: ahora hay uno conectado y te atenderá encantado.`;
   if (support && support.mode !== 'off') {
@@ -366,7 +372,7 @@ export async function chatHandler(req: Request, res: Response) {
 
   if (aiMaintenanceOn()) {
     const supportNow = await supportStatus().catch(() => null);
-    const text = maintenanceReply(supportNow);
+    const text = maintenanceReply(supportNow, portugues);
     logRequest(who, cleanInput, 'ok', 'mantenimiento');
     logAiTurn(sessionKey, userId, { question: cleanInput, answer: text, outcome: 'maintenance', offeredHuman: true });
     startStream();
@@ -464,7 +470,7 @@ export async function chatHandler(req: Request, res: Response) {
     }
     // Ya se había empezado a responder: en vez de un error seco, una disculpa con la salida de siempre (asesor o mensaje).
     try {
-      send({ delta: maintenanceReply(support) });
+      send({ delta: maintenanceReply(support, portugues) });
       if (support?.available) send({ offerHuman: true, agentName: support.agentName });
       else if (support && support.mode !== 'off') send({ offerMessage: true, hoursText: support.hoursText, nextOpen: support.nextOpen });
       send({ done: true });

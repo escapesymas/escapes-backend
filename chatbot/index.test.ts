@@ -118,6 +118,10 @@ describe('modo mantenimiento', () => {
   it('sin datos de soporte remite al correo', () => {
     expect(maintenanceReply(null)).toMatch(/info@escapesymas\.com/);
   });
+  it('en portugués contesta en portugués', () => {
+    expect(maintenanceReply(null, true)).toContain('manutenção');
+  });
+
   it('está activo salvo CHAT_AI_MAINTENANCE=off con clave', () => {
     const k = process.env.MINIMAX_API_KEY, m = process.env.CHAT_AI_MAINTENANCE;
     process.env.MINIMAX_API_KEY = 'x';

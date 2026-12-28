@@ -115,8 +115,17 @@ export async function takeQuota(n = 1): Promise<boolean> {
   return true;
 }
 
-/** Textos que hoy no han salido bien: no se vuelven a pedir (si no, cada visita pagaría otra llamada). */
+/** Textos que hoy han dado una traducción inválida: no se vuelven a pedir (si no, cada visita pagaría otra llamada). */
 const failed = new Set<string>();
+
+/** Si la IA responde con error (sin saldo, caída, red), se deja de llamar un rato y después se reintenta solo. */
+const PAUSE_MS = 10 * 60_000;
+let pausedUntil = 0;
+const paused = (): boolean => Date.now() < pausedUntil;
+function pause(e: any): void {
+  if (!paused()) console.warn('[i18n] la IA falla, se pausa 10 min:', e?.message || e);
+  pausedUntil = Date.now() + PAUSE_MS;
+}
 
 /** Como mucho CONCURRENCY llamadas a la IA a la vez; al soltar una, se pasa el turno sin dejar hueco. */
 let active = 0;
@@ -173,18 +182,18 @@ export async function translateText(source: string, opts: { html?: boolean } = {
   const key = `${LANG}:${hash}`;
   const running = inflight.get(key);
   if (running) return running;
-  if (failed.has(hash)) return null;
+  if (failed.has(hash) || paused()) return null;
   const html = opts.html ?? looksHtml(source);
   const p = (async () => {
     try {
       if (!(await takeQuota())) return null;
       return await withSlot(async () => {
+        if (paused()) return null;
         let out: string;
         try {
           out = await ask(html ? SYSTEM_HTML : SYSTEM_TEXT, source);
         } catch (e: any) {
-          console.warn('[i18n] petición fallida:', e?.message || e);
-          failed.add(hash);
+          pause(e);
           return null;
         }
         if (!isValidTranslation(source, out, html)) {
@@ -228,7 +237,7 @@ export async function categoryTranslations(names: string[]): Promise<{ categoria
 
 /** Traduce en segundo plano los nombres de categoría que faltan, de CAT_CHUNK en CAT_CHUNK. Una sola pasada a la vez. */
 export function startCategoryTranslation(names: string[]): void {
-  if (catJob || !names.length) return;
+  if (catJob || paused() || !names.length) return;
   catJob = (async () => {
     try {
       for (let i = 0; i < names.length; i += CAT_CHUNK) {
@@ -238,7 +247,8 @@ export function startCategoryTranslation(names: string[]): void {
         try {
           list = parseList(await withSlot(() => ask(SYSTEM_LIST, JSON.stringify(chunk))), chunk.length);
         } catch (e: any) {
-          console.warn('[i18n] categorías: petición fallida:', e?.message || e);
+          pause(e);
+          break;
         }
         if (!list) { chunk.forEach((c) => failed.add(hashText(c))); continue; }
         for (let k = 0; k < chunk.length; k++) {
