@@ -300,3 +300,56 @@ export async function prepararCarritoBihr(
     modoEntregaOk: modoOk(carrito),
   };
 }
+
+/**
+ * Deja la dirección del cliente final como la espera Bihr (SAP): calle de hasta
+ * 35 caracteres (el resto pasa a la línea 2) y teléfono español con prefijo +34.
+ * Medido el 28/12/2026: los carritos con la calle entera y el teléfono sin prefijo
+ * no calculaban el envío ni con `Cheapest`; con esto y `Cheapest` sí.
+ */
+export function normalizarDireccionBihr(d: BihrAddress): BihrAddress {
+  const MAX = 35;
+  let l1 = String(d.line1 || '').replace(/\s+/g, ' ').trim();
+  let l2 = String(d.line2 || '').replace(/\s+/g, ' ').trim();
+  if (l1.length > MAX) {
+    let corte = l1.lastIndexOf(' ', MAX);
+    if (corte < 10) corte = MAX;
+    l2 = `${l1.slice(corte).trim()}${l2 ? ' ' + l2 : ''}`.trim();
+    l1 = l1.slice(0, corte).trim();
+  }
+  let tel = String(d.phone || '').replace(/[\s.\-()]/g, '');
+  const esEspana = !d.country || /^es$/i.test(d.country);
+  if (esEspana && /^[6-9]\d{8}$/.test(tel)) tel = `+34${tel}`;
+  return { ...d, line1: l1, line2: l2, phone: tel };
+}
+
+/**
+ * Si el carrito se ha quedado sin modo de entrega, prueba a ajustarlo (PATCH) con
+ * otros modos. El 28/12/2026 el #153 no calculaba el envío con `Default` y sí tras
+ * un PATCH con `Cheapest`. Devuelve el carrito si alguno de los modos lo consigue.
+ */
+export async function reintentarModosBihr(
+  requestId: string,
+  cartId: string,
+  entries: BihrCartEntry[],
+  direccion: BihrAddress,
+  modos: Array<'Cheapest' | 'Fastest'> = ['Cheapest', 'Fastest'],
+): Promise<{ carrito: BihrCart; modo: string } | null> {
+  for (const modo of modos) {
+    try {
+      await patchBihrV3Cart(requestId, {
+        entries: entries.map((e) => ({ partNumber: e.partNumber, quantity: e.quantity })),
+        deliveryMode: modo,
+        dropShippingAddress: direccion,
+      });
+    } catch {
+      continue; // Bihr responde 500 «Could not get shipping step»: se prueba el siguiente modo
+    }
+    await pausa(3000);
+    const carrito = await getBihrV3CartSafe(cartId);
+    if (carrito?.deliveryModePerShippingPoint && Object.keys(carrito.deliveryModePerShippingPoint).length > 0) {
+      return { carrito, modo };
+    }
+  }
+  return null;
+}

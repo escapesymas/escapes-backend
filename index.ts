@@ -3953,8 +3953,9 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
         }
 
         try {
-          const { createBihrV3Cart, prepararCarritoBihr } = await import('./lib/bihr-v3.js');
-          const direccion = {
+          const { createBihrV3Cart, prepararCarritoBihr, normalizarDireccionBihr, reintentarModosBihr } = await import('./lib/bihr-v3.js');
+          // Calle de ≤35 caracteres (el resto a la línea 2) y teléfono con +34: así lo espera Bihr.
+          const direccion = normalizarDireccionBihr({
             firstName: deliveryAddress.firstName,
             lastName: deliveryAddress.lastName,
             line1: deliveryAddress.street,
@@ -3963,7 +3964,7 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
             town: deliveryAddress.city,
             country: deliveryAddress.countryCode,
             phone: deliveryAddress.phoneNumber,
-          };
+          });
           // Bihr exige una referencia única por carrito (desde junio de 2026): la primera vez es
           // `order_<id>`; al reenviar (o si Bihr dice que ya existe) se le añade un sufijo.
           const referencia = (reenvio: boolean) =>
@@ -3971,7 +3972,8 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
           const crear = (ref: string) => createBihrV3Cart({
             customerReference: ref,
             entries: items.map((it: any) => ({ partNumber: it.productCode, quantity: it.quantity })),
-            deliveryMode: 'Default',
+            // «Default» no calculaba el envío de los carritos con cliente final (28/12/2026): con «Cheapest» sí.
+            deliveryMode: 'Cheapest',
             // Con esta dirección, Bihr entrega directamente al cliente final.
             dropShippingAddress: direccion,
           });
@@ -3984,8 +3986,26 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
             creada = await crear(referencia(true));
           }
 
-          // Se espera a que Bihr termine y a que el carrito traiga el modo de entrega (hasta ~50 s).
-          const listo = await prepararCarritoBihr(creada, '');
+          // Se espera a que Bihr termine y a que el carrito traiga el modo de entrega (hasta ~25 s; si no, PATCH con otros modos).
+          const listo = await prepararCarritoBihr(creada, '', 25000);
+          // Si Bihr aun así no calcula el envío, se ajusta el carrito con otros modos de entrega (PATCH).
+          if (listo.cartId && !listo.modoEntregaOk && !/fail/i.test(String(listo.peticion.status || ''))) {
+            const extra = await reintentarModosBihr(
+              listo.peticion.id || creada.id,
+              listo.cartId,
+              items.map((it: any) => ({ partNumber: it.productCode, quantity: it.quantity })),
+              direccion,
+            );
+            if (extra) {
+              const c = extra.carrito;
+              listo.carrito = c;
+              listo.modoEntregaOk = true;
+              listo.deliveryCost = c.deliveryCost != null ? Math.round(Number(c.deliveryCost) * 100) : null;
+              listo.total = c.totalPrice != null ? Math.round(Number(c.totalPrice) * 100) : null;
+              listo.puntoEnvio = c.entriesPerShippingPoint ? Object.keys(c.entriesPerShippingPoint).join(', ') : null;
+              listo.modoEntrega = JSON.stringify(c.deliveryModePerShippingPoint);
+            }
+          }
           const peticion = listo.peticion;
           const requestId = peticion.id || creada.id || '';
           const estado = peticion.status || creada.status || 'unknown';

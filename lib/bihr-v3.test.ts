@@ -9,6 +9,7 @@ import {
   getBihrV3Cart,
   createBihrV3Order,
   getBihrV3ProductDetails,
+  normalizarDireccionBihr,
 } from './bihr-v3.js';
 
 let llamadas: Array<{ url: string; init: any }> = [];
@@ -91,5 +92,35 @@ describe('API v3 de Bihr', () => {
   it('dice si una referencia se puede entregar directamente al cliente', async () => {
     const detalles = await getBihrV3ProductDetails(['1080631']);
     expect(detalles[0].isDropShippingAllowed).toBe(true);
+  });
+});
+
+const base = { firstName: 'A', lastName: 'B', line1: 'Calle Corta 1', line2: '', zipCode: '28005', town: 'Madrid', country: 'ES', phone: '600000000' };
+
+describe('dirección para Bihr', () => {
+  it('una calle de hasta 35 caracteres se queda como está', () => {
+    expect(normalizarDireccionBihr(base).line1).toBe('Calle Corta 1');
+    expect(normalizarDireccionBihr(base).line2).toBe('');
+  });
+
+  it('una calle larga se corta por palabra en 35 y el resto va a la línea 2', () => {
+    const d = normalizarDireccionBihr({ ...base, line1: 'Calle de los Hermanos Garcia Noblejas Numero 25, 3B' });
+    expect(d.line1.length).toBeLessThanOrEqual(35);
+    expect(`${d.line1} ${d.line2}`).toBe('Calle de los Hermanos Garcia Noblejas Numero 25, 3B');
+  });
+
+  it('lo que ya había en la línea 2 se conserva detrás', () => {
+    const d = normalizarDireccionBihr({ ...base, line1: 'Calle de los Hermanos Garcia Noblejas Numero 25', line2: 'Portal 2' });
+    expect(d.line2.endsWith('Portal 2')).toBe(true);
+  });
+
+  it('el móvil español de 9 cifras recibe +34; los que ya llevan prefijo no cambian', () => {
+    expect(normalizarDireccionBihr(base).phone).toBe('+34600000000');
+    expect(normalizarDireccionBihr({ ...base, phone: '600 000 000' }).phone).toBe('+34600000000');
+    expect(normalizarDireccionBihr({ ...base, phone: '+34600000000' }).phone).toBe('+34600000000');
+  });
+
+  it('en otro país no se toca el teléfono', () => {
+    expect(normalizarDireccionBihr({ ...base, country: 'PT', phone: '912345678' }).phone).toBe('912345678');
   });
 });
