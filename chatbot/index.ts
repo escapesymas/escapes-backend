@@ -38,9 +38,8 @@ export async function storePolicies(): Promise<string> {
     );
     if (m?.cost) {
       const cost = (m.cost / 100).toLocaleString('es-ES', { minimumFractionDigits: 2 });
-      shipping = `Envío: ${cost} € a Península, Baleares, Canarias y países de la UE` +
-        (m.free ? `; GRATIS en pedidos desde ${Number(m.free).toLocaleString('es-ES')} €.` : '.') +
-        ' A Ceuta y Melilla también se envía (el coste sale en el carrito).';
+      shipping = `Envío: ${cost} € a España peninsular, Baleares y Portugal continental` +
+        (m.free ? `; GRATIS en pedidos desde ${Number(m.free).toLocaleString('es-ES')} €.` : '.');
     }
   } catch (err) {
     console.error('[chatbot] no se pudieron leer los envíos:', err);
@@ -52,9 +51,9 @@ export async function storePolicies(): Promise<string> {
 - ${shipping}
 - Descuento automático por importe del pedido: ${tiers}. Se aplica solo en el carrito. Sumando cupones, el descuento del carrito es como máximo del ${MAX_EXTRA_DISCOUNT_PERCENT} %.
 - Los precios de la web ya incluyen el IVA (21 % en la mayoría de productos).
-- Los pedidos se preparan en 24-72 horas hábiles tras el pago. Entrega estimada: 5-10 días laborables en España y 6-12 en el resto de la UE (orientativa). No prometas plazos más cortos.
+- Los pedidos se preparan en 24-72 horas hábiles tras el pago. Entrega estimada: 5-10 días laborables en España y 6-12 en Portugal (orientativa). No prometas plazos más cortos.
 - Pago seguro con Stripe: tarjeta (Visa, Mastercard, American Express), Bizum y Klarna (a plazos). Los métodos disponibles son los que aparecen al pagar.
-- Canarias, Ceuta y Melilla: sin IVA español (pueden aplicar impuestos locales al recibirlo).
+- Solo enviamos a España peninsular, Baleares y Portugal continental. NO enviamos a Canarias, Ceuta, Melilla, Madeira, Azores, Andorra ni a otros países.
 - Factura: de momento NO se envía automáticamente con el pedido ni se descarga desde la cuenta. Quien la necesite puede pedirla en info@escapesymas.com con el número de pedido. Al pagar hay un campo «NIF / CIF (Factura)» y se puede poner una dirección de facturación distinta de la de envío (para empresas, talleres y autónomos).
 - Venta solo online con envío a domicilio: en la web no hay recogida en tienda.
 - Si un producto no estuviera disponible después de confirmar el pedido: se avisa en un máximo de 48 horas hábiles y se ofrece un producto alternativo o el reembolso íntegro.

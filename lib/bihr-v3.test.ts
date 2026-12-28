@@ -120,7 +120,9 @@ describe('dirección para Bihr', () => {
     expect(normalizarDireccionBihr({ ...base, phone: '+34600000000' }).phone).toBe('+34600000000');
   });
 
-  it('en otro país no se toca el teléfono', () => {
-    expect(normalizarDireccionBihr({ ...base, country: 'PT', phone: '912345678' }).phone).toBe('912345678');
+  it('el teléfono portugués de 9 cifras recibe +351; en otros países no se toca', () => {
+    expect(normalizarDireccionBihr({ ...base, country: 'PT', phone: '912345678' }).phone).toBe('+351912345678');
+    expect(normalizarDireccionBihr({ ...base, country: 'PT', phone: '+351912345678' }).phone).toBe('+351912345678');
+    expect(normalizarDireccionBihr({ ...base, country: 'FR', phone: '912345678' }).phone).toBe('912345678');
   });
 });

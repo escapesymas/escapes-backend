@@ -320,6 +320,8 @@ export function normalizarDireccionBihr(d: BihrAddress): BihrAddress {
   let tel = String(d.phone || '').replace(/[\s.\-()]/g, '');
   const esEspana = !d.country || /^es$/i.test(d.country);
   if (esEspana && /^[6-9]\d{8}$/.test(tel)) tel = `+34${tel}`;
+  // Portugal: móviles (9…) y fijos (2…) de 9 cifras sin prefijo.
+  if (/^pt$/i.test(d.country || '') && /^[29]\d{8}$/.test(tel)) tel = `+351${tel}`;
   return { ...d, line1: l1, line2: l2, phone: tel };
 }
 

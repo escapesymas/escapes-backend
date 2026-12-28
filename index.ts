@@ -4,6 +4,7 @@ import './lib/staging-guard.js';
 import { isStaging, jobEnabled, scheduleJob, deferJob } from './lib/app-env.js';
 import { taxInTotal } from './lib/tax.js';
 import { trimEspacios, partesDireccion } from './lib/shipping-data.js';
+import { validarDestino } from './lib/shipping-destinations.js';
 import { idsDeCarrito, carritoCubierto } from './lib/cart-closed.js';
 import express from 'express';
 import fs from 'fs';
@@ -6093,7 +6094,11 @@ app.post('/api/cart/quote', async (req: any, res: any) => {
       byProduct.set(it.productId, acc);
     }
     const unitPrices = Object.fromEntries([...byProduct].map(([id, a]) => [id, Math.round(a.cents / a.qty) / 100]));
+    // Destino admitido (28/12/2026): el carrito avisa antes de llegar a pagar. Sin código postal
+    // todavía no se avisa de nada (solo se valida cuando hay uno escrito).
+    const destino = String(postcode || '').trim() ? validarDestino(country, postcode) : null;
     res.json({
+      destino: destino && !destino.ok ? { permitido: false, motivo: destino.motivo, mensaje: destino.mensaje } : { permitido: true },
       unitPrices,
       subtotal: q.subtotalCents / 100,
       discountPercent: q.discountPercent,
@@ -6133,6 +6138,14 @@ app.post('/api/orders/create', async (req: any, res: any) => {
     // o al teclear se cuela un espacio al final del NIF, de la ciudad o de la calle
     // (el NIF, además, lo rechaza el proveedor de envíos).
     const envio = trimEspacios(shippingData);
+
+    // Solo se envía a España peninsular, Baleares y Portugal continental (28/12/2026).
+    const destino = validarDestino(envio.country, envio.postcode);
+    if (!destino.ok) {
+      return res.status(400).json({ error: destino.mensaje, code: 'destino_no_permitido', motivo: destino.motivo });
+    }
+    envio.country = destino.pais as string;
+    envio.postcode = destino.codigoPostal as string;
 
     // El pedido se asocia al usuario del JWT; los invitados quedan con user_id NULL.
     // Nunca se acepta userEmail/userId del body (permitía atribuir pedidos a otros).
@@ -7320,9 +7333,15 @@ app.post('/api/create-payment-intent', async (req: any, res: any) => {
   // ya no hay camino que acepte el importe del cliente.
   let serverAmountCents: number;
   try {
-    const orderRes = await db.execute(sql`SELECT total, user_id, status FROM orders WHERE id = ${parseIntSafe(orderId)}`);
+    const orderRes = await db.execute(sql`SELECT total, user_id, status, shipping_data FROM orders WHERE id = ${parseIntSafe(orderId)}`);
     if (orderRes.rows.length === 0) return res.status(404).json({ error: 'Pedido no encontrado' });
     const order = orderRes.rows[0] as any;
+    // Un pedido pendiente anterior al cambio de destinos (p. ej. a Canarias) ya no se puede pagar.
+    try {
+      const sd = typeof order.shipping_data === 'string' ? JSON.parse(order.shipping_data || '{}') : (order.shipping_data || {});
+      const destino = validarDestino(sd?.country, sd?.postcode);
+      if (!destino.ok) return res.status(409).json({ error: destino.mensaje, code: 'destino_no_permitido', motivo: destino.motivo });
+    } catch { /* datos de envío ilegibles: no se bloquea por esto */ }
     if (order.user_id && order.user_id !== req.user?.user_id && req.user?.role !== 'admin') {
       return res.status(404).json({ error: 'Pedido no encontrado' });
     }
