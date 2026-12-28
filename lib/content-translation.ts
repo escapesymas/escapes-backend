@@ -21,7 +21,7 @@ const CONCURRENCY = 2;
 const CJK_RE = /[\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\uff00-\uffef]/;
 const TAG_RE = /<\s*(\/?)\s*([a-zA-Z][a-zA-Z0-9]*)[^>]*>/g;
 
-const SYSTEM_TEXT = `Eres traductor de una tienda online de recambios y accesorios de moto.
+export const SYSTEM_TEXT = `Eres traductor de una tienda online de recambios y accesorios de moto.
 Traduce el texto del usuario del español al portugués de Portugal (de Portugal, no brasileño).
 Reglas:
 - Traducción fiel: no añadas, quites ni inventes nada.
@@ -31,7 +31,7 @@ Reglas:
 const SYSTEM_HTML = `${SYSTEM_TEXT}
 - El texto es HTML: conserva exactamente todas las etiquetas y sus atributos, en el mismo orden; traduce solo el texto visible.`;
 
-const SYSTEM_LIST = `Eres traductor de nombres de categorías de una tienda online de recambios de moto.
+export const SYSTEM_LIST = `Eres traductor de nombres de categorías de una tienda online de recambios de moto.
 Te paso un array JSON de nombres en español. Devuelve SOLO un array JSON del mismo largo y en el mismo orden,
 con cada nombre traducido al portugués de Portugal. Deja tal cual marcas y referencias.`;
 
@@ -106,7 +106,7 @@ export async function takeQuota(n = 1): Promise<boolean> {
   const today = new Date().toISOString().slice(0, 10);
   if (quotaDay !== today) {
     const { rows: [r] } = await pool.query<{ n: number }>(
-      `SELECT count(*)::int AS n FROM content_translations WHERE created_at >= date_trunc('day', now())`,
+      `SELECT count(*)::int AS n FROM content_translations WHERE origin = 'demand' AND created_at >= date_trunc('day', now())`,
     );
     if (quotaDay !== today) { quotaDay = today; quotaUsed = r.n; failed.clear(); }
   }
@@ -117,12 +117,15 @@ export async function takeQuota(n = 1): Promise<boolean> {
 
 /** Textos que hoy han dado una traducción inválida: no se vuelven a pedir (si no, cada visita pagaría otra llamada). */
 const failed = new Set<string>();
+/** Marca un texto como no traducible en este proceso (lo usa la pasada masiva). */
+export function markFailed(hash: string): void { failed.add(hash); }
+export const isFailed = (hash: string): boolean => failed.has(hash);
 
 /** Si la IA responde con error (sin saldo, caída, red), se deja de llamar un rato y después se reintenta solo. */
 const PAUSE_MS = 10 * 60_000;
 let pausedUntil = 0;
-const paused = (): boolean => Date.now() < pausedUntil;
-function pause(e: any): void {
+export const paused = (): boolean => Date.now() < pausedUntil;
+export function pause(e: any): void {
   if (!paused()) console.warn('[i18n] la IA falla, se pausa 10 min:', e?.message || e);
   pausedUntil = Date.now() + PAUSE_MS;
 }
@@ -130,7 +133,7 @@ function pause(e: any): void {
 /** Como mucho CONCURRENCY llamadas a la IA a la vez; al soltar una, se pasa el turno sin dejar hueco. */
 let active = 0;
 const waiting: Array<() => void> = [];
-async function withSlot<T>(fn: () => Promise<T>): Promise<T> {
+export async function withSlot<T>(fn: () => Promise<T>): Promise<T> {
   if (active >= CONCURRENCY) await new Promise<void>((resolve) => waiting.push(resolve));
   else active++;
   try {
@@ -143,7 +146,7 @@ async function withSlot<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /** Llamada al modelo (mismo cliente y opciones que el chatbot). */
-async function ask(system: string, user: string): Promise<string> {
+export async function ask(system: string, user: string): Promise<string> {
   const r: any = await minimaxClient.chat.completions.create({
     model: CHAT_MODEL,
     temperature: 0.1,

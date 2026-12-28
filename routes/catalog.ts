@@ -401,6 +401,13 @@ const SITEMAP_BASE = `p.status = 'published' AND p.price > 0 AND p.stock > 0 AND
   AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.images) = 'array' THEN p.images ELSE '[]'::jsonb END) e
                WHERE COALESCE(CASE WHEN jsonb_typeof(e) = 'string' THEN e #>> '{}' ELSE e->>'src' END, '') LIKE '/uploads/%')`;
 const SITEMAP_IS_ESCAPE = `(c.slug = 'escapes' OR p.name ~* '\\m(escape|escapes|silenciador|silencioso)\\M')`;
+// Con `?lang=pt` solo entran los productos cuyo nombre (y descripción, si tiene) ya está traducido al portugués
+// (content_translations, por el sha256 del original). Sin `lang` la condición no existe.
+const SITEMAP_TRANSLATED = (lang: string): string => lang !== 'pt' ? '' : `AND EXISTS (SELECT 1 FROM content_translations t
+    WHERE t.lang = 'pt' AND t.hash = encode(sha256(convert_to(p.name, 'UTF8')), 'hex'))
+  AND (p.description IS NULL OR p.description = '' OR EXISTS (SELECT 1 FROM content_translations t
+    WHERE t.lang = 'pt' AND t.hash = encode(sha256(convert_to(p.description, 'UTF8')), 'hex')))`;
+const sitemapLang = (q: unknown): string => (q === 'pt' ? 'pt' : '');
 
 // GET /api/catalog/sitemap-skus?segment=escapes|resto — por defecto, primero los escapes y luego el resto.
 catalogRouter.get('/catalog/sitemap-skus', async (req, res) => {
@@ -409,7 +416,8 @@ catalogRouter.get('/catalog/sitemap-skus', async (req, res) => {
     const limit = Math.min(10000, Math.max(1, parseInt(req.query.limit as string) || 5000));
     const offset = (page - 1) * limit;
     const segment = req.query.segment === 'escapes' || req.query.segment === 'resto' ? req.query.segment : 'todos';
-    const filter = segment === 'escapes' ? `AND ${SITEMAP_IS_ESCAPE}` : segment === 'resto' ? `AND NOT ${SITEMAP_IS_ESCAPE}` : '';
+    const filter = (segment === 'escapes' ? `AND ${SITEMAP_IS_ESCAPE}` : segment === 'resto' ? `AND NOT ${SITEMAP_IS_ESCAPE}` : '')
+      + ' ' + SITEMAP_TRANSLATED(sitemapLang(req.query.lang));
 
     const result = await pool.query(
       `SELECT p.sku, p.updated_at
@@ -427,13 +435,13 @@ catalogRouter.get('/catalog/sitemap-skus', async (req, res) => {
 });
 
 // GET /api/catalog/sitemap-count — cuántos productos entran en el sitemap, en total y por segmento.
-catalogRouter.get('/catalog/sitemap-count', async (_req, res) => {
+catalogRouter.get('/catalog/sitemap-count', async (req, res) => {
   try {
     const r = await pool.query(
       `SELECT count(*)::int AS total, (count(*) FILTER (WHERE esc))::int AS escapes
          FROM (SELECT ${SITEMAP_IS_ESCAPE} AS esc
                  FROM products p LEFT JOIN categories c ON c.id = p.category_id
-                WHERE ${SITEMAP_BASE}) t`,
+                WHERE ${SITEMAP_BASE} ${SITEMAP_TRANSLATED(sitemapLang(req.query.lang))}) t`,
     );
     const { total, escapes } = r.rows[0];
     res.set('Cache-Control', 'public, max-age=3600');

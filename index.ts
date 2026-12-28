@@ -2221,7 +2221,8 @@ const catalogLimiter = rateLimit({
 });
 
 import { chatHandler, chatHealthHandler } from './chatbot/index.js';
-import { translateText, categoryTranslations, startCategoryTranslation } from './lib/content-translation.js';
+import { translateText, categoryTranslations, startCategoryTranslation, readCached, hashText } from './lib/content-translation.js';
+import { runBulkPass } from './lib/content-translation-bulk.js';
 
 const chatLimiter = rateLimit({
   keyGenerator: clientKey,
@@ -6934,6 +6935,9 @@ async function dailyGoogleFeed() {
   await buildGoogleFeed();
 }
 
+// Traducción masiva al portugués (lib/content-translation-bulk.ts): apagada salvo app_settings.i18n_bulk = 'on'.
+scheduleJob('i18n-bulk', () => { runBulkPass().catch((e) => console.error('[i18n-bulk]', e?.message || e)); }, 5 * 60_000);
+
 deferJob('feed-google', () => dailyGoogleFeed().catch((e) => console.error('[GOOGLE FEED ERROR]:', e.message)), 2 * 60_000);
 scheduleJob('feed-google', () => {
   dailyGoogleFeed().catch((e) => console.error('[GOOGLE FEED ERROR]:', e.message));
@@ -8050,6 +8054,8 @@ const i18nLimiter = rateLimit({
 const I18N_BATCH_WAIT_MS = 3000;
 
 // GET /api/i18n/producto/:sku → { name, description } (null = sin traducir)
+// Con `?solo=cache` solo devuelve lo que ya está guardado (lo que dejó la pasada masiva o la traducción bajo demanda):
+// nunca llama a la IA.
 app.get('/api/i18n/producto/:sku', i18nLimiter, async (req, res) => {
   try {
     const { rows: [p] } = await pool.query(
@@ -8057,6 +8063,13 @@ app.get('/api/i18n/producto/:sku', i18nLimiter, async (req, res) => {
       [String(req.params.sku)]
     );
     if (!p) return res.status(404).json({ error: 'Producto no encontrado' });
+    if (req.query.solo === 'cache') {
+      const hashes = [hashText(p.name), ...(p.description ? [hashText(p.description)] : [])];
+      const cached = await readCached(hashes);
+      const name = cached.get(hashText(p.name)) ?? null;
+      const description = p.description ? (cached.get(hashText(p.description)) ?? null) : null;
+      return res.json({ name, description });
+    }
     const [name, description] = await Promise.all([
       translateText(p.name),
       p.description ? translateText(p.description, { html: true }) : Promise.resolve(null),
