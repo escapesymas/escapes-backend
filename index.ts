@@ -4077,6 +4077,75 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
         }
       }
 
+      // Pedidos de Bihr sincronizados con su API (28/12/2026): GET = lo que tenemos guardado (copia de Bihr),
+      // POST = pregunta ahora a Bihr (todos o uno con {bihrOrderId}). Solo lee de Bihr: nunca compra.
+      case 'bihr-orders': {
+        const { estadoBihrLegible, sincronizarPedidosBihr } = await import('./lib/bihr-orders.js');
+        if (req.method === 'POST') {
+          const { bihrOrderId } = req.body || {};
+          const r = await sincronizarPedidosBihr(bihrOrderId ? String(bihrOrderId) : undefined);
+          return res.json({ success: true, ...r });
+        }
+        const confirmados = await db.execute(sql`
+          SELECT o.id AS order_id, o.status AS our_status, o.dropshipping_status, o.shipping_data, o.created_at AS our_created,
+                 o.bihr_order_id, o.bihr_request_id, o.tracking_number,
+                 b.bihr_status, b.customer_reference, b.bihr_created_at, b.delivery_cost_cents, b.total_cents,
+                 b.entries, b.delivery_orders, b.delivery_address, b.raw, b.last_synced_at, b.last_status_change_at, b.last_error
+          FROM orders o
+          LEFT JOIN bihr_orders b ON b.bihr_order_id = o.bihr_order_id
+          WHERE coalesce(o.bihr_order_id, '') <> ''
+          ORDER BY o.id DESC
+          LIMIT 200
+        `);
+        const pendientes = await db.execute(sql`
+          SELECT id, status, dropshipping_status, shipping_data, created_at, bihr_cart_id, bihr_cart_status,
+                 bihr_delivery_cost, bihr_total, bihr_delivery_mode_ok, bihr_message
+          FROM orders
+          WHERE coalesce(bihr_request_id, '') <> '' AND coalesce(bihr_order_id, '') = ''
+            AND created_at >= now() - interval '60 days'
+          ORDER BY id DESC
+          LIMIT 100
+        `);
+        const nombreDe = (sd: any) => {
+          try { const j = typeof sd === 'string' ? JSON.parse(sd) : (sd || {}); return `${j.firstName || ''} ${j.lastName || ''}`.trim(); } catch { return ''; }
+        };
+        const pedidos = confirmados.rows.map((o: any) => ({
+          orderId: Number(o.order_id),
+          cliente: nombreDe(o.shipping_data),
+          ourStatus: o.our_status,
+          dropshippingStatus: o.dropshipping_status,
+          bihrOrderId: o.bihr_order_id,
+          estado: o.bihr_status || null,
+          estadoLegible: o.bihr_status ? estadoBihrLegible(o.bihr_status) : 'Aún sin sincronizar',
+          referencia: o.customer_reference || null,
+          creadoBihr: o.bihr_created_at ? new Date(o.bihr_created_at).toISOString() : null,
+          envioCents: o.delivery_cost_cents,
+          totalCents: o.total_cents,
+          lineas: o.entries || [],
+          entregas: o.delivery_orders || [],
+          direccion: o.delivery_address || null,
+          raw: o.raw || null,
+          tracking: o.tracking_number || null,
+          sincronizado: o.last_synced_at ? new Date(o.last_synced_at).toISOString() : null,
+          cambioEstado: o.last_status_change_at ? new Date(o.last_status_change_at).toISOString() : null,
+          error: o.last_error || null,
+        }));
+        const carritos = pendientes.rows.map((o: any) => ({
+          orderId: Number(o.id),
+          cliente: nombreDe(o.shipping_data),
+          ourStatus: o.status,
+          dropshippingStatus: o.dropshipping_status || 'not_sent',
+          cartId: o.bihr_cart_id,
+          cartStatus: o.bihr_cart_status,
+          envioCents: o.bihr_delivery_cost,
+          totalCents: o.bihr_total,
+          modoEntregaOk: o.bihr_delivery_mode_ok === true,
+          mensaje: o.bihr_message || null,
+          creado: o.created_at ? new Date(o.created_at).toISOString() : null,
+        }));
+        return res.json({ pedidos, carritos, generado: new Date().toISOString() });
+      }
+
       // Tareas pendientes del equipo (27/12/2026): tablero por estado y calendario por fecha y hora.
       case 'tasks': {
         const prioridades = ['alta', 'media', 'baja'];
@@ -6787,6 +6856,13 @@ scheduleJob('bihr-vigilancia', () => {
     .then((m) => m.vigilarPeticionesBihr())
     .catch((e) => console.error('[BIHR WATCH ERROR]:', e?.message || e));
 }, 10 * 60_000);
+
+// Copia de los pedidos confirmados en Bihr (para la pestaña «Pedidos Bihr» del panel): cada 15 min, solo lee.
+scheduleJob('bihr-pedidos-sync', () => {
+  import('./lib/bihr-orders.js')
+    .then((m) => m.sincronizarPedidosBihr())
+    .catch((e) => console.error('[BIHR PEDIDOS ERROR]:', e?.message || e));
+}, 15 * 60_000);
 
 scheduleJob('bihr-pagados-sin-enviar', () => {
   import('./lib/bihr-watch.js')
