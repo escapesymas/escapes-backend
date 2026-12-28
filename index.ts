@@ -4391,8 +4391,9 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
           return res.status(404).json({ error: 'Pedido no encontrado' });
         }
         const order = orderRes.rows[0] as any;
-        if (!order.bihr_ticket_id) {
-          return res.status(400).json({ error: 'El pedido no tiene un ticket de Bihr asociado' });
+        // Los pedidos de la v3 llevan bihr_request_id; el ticket es solo de la v2.1.
+        if (!order.bihr_ticket_id && !order.bihr_request_id) {
+          return res.status(400).json({ error: 'El pedido no tiene un ticket ni una petición de Bihr asociados' });
         }
 
         try {
