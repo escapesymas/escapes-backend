@@ -81,14 +81,22 @@ export function diagnosticarPeticion(
     carrito?.deliveryModePerShippingPoint && Object.keys(carrito.deliveryModePerShippingPoint).length > 0
   );
   const cancelada = /cancel|fail|error/i.test(estado) || /cancel/i.test(String(carrito?.status || ''));
-  const motivo = cancelada
-    ? (mensaje || 'Bihr ha cancelado la petición')
-    : !carrito
-      ? (cartId ? `El carrito ${cartId} ya no existe en Bihr` : 'Bihr no ha creado ningún carrito para este pedido')
-      : !modoEntregaOk
-        ? `El carrito ${carrito?.code || cartId} se ha quedado sin modo de entrega`
-        : null;
-  return { enCurso, cancelada, modoEntregaOk, problema: !enCurso && (cancelada || !carrito || !modoEntregaOk), motivo };
+  // Según el manual de Bihr, «Cancelled» es «carrito parcialmente listo» (el 28/12/2026 el #153 acabó con modo
+  // de entrega tras un «Cancelled»): si el carrito existe, no está cancelado él y ya tiene modo de entrega, no es
+  // un error. «Failed» sí lo es siempre.
+  const fallida = /fail|error/i.test(estado);
+  const carritoCancelado = /cancel/i.test(String(carrito?.status || ''));
+  const utilizable = Boolean(carrito) && modoEntregaOk && !fallida && !carritoCancelado;
+  const motivo = utilizable
+    ? null
+    : cancelada
+      ? (mensaje || 'Bihr ha cancelado la petición')
+      : !carrito
+        ? (cartId ? `El carrito ${cartId} ya no existe en Bihr` : 'Bihr no ha creado ningún carrito para este pedido')
+        : !modoEntregaOk
+          ? `El carrito ${carrito?.code || cartId} se ha quedado sin modo de entrega`
+          : null;
+  return { enCurso, cancelada, modoEntregaOk, problema: !enCurso && !utilizable, motivo };
 }
 
 export interface ResultadoVigilancia {

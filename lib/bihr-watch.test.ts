@@ -36,6 +36,22 @@ describe('diagnóstico de una petición de Bihr', () => {
     expect(d.motivo).toBe('Could not get shipping step');
   });
 
+  it('cancelada pero con carrito y modo de entrega: no es un error (caso del #153)', () => {
+    const d = diagnosticarPeticion(
+      { status: 'Cancelled', errorMessage: 'Could not get shipping step' },
+      { code: '000014892333', deliveryModePerShippingPoint: { ES02: 'Drop Shipping - Home' } },
+      '000014892333'
+    );
+    expect(d.problema).toBe(false);
+    expect(d.cancelada).toBe(true);
+    expect(d.modoEntregaOk).toBe(true);
+  });
+
+  it('fallida (Failed) es siempre un problema, aunque el carrito tenga modo de entrega', () => {
+    const d = diagnosticarPeticion({ status: 'Failed' }, { deliveryModePerShippingPoint: { ES02: 'x' } }, '1');
+    expect(d.problema).toBe(true);
+  });
+
   it('fallida sin mensaje: problema con motivo genérico', () => {
     const d = diagnosticarPeticion({ status: 'Failed' }, null, '');
     expect(d.problema).toBe(true);

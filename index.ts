@@ -3947,59 +3947,106 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
           console.error('[BIHR DROPSHIP CHECK ERROR]:', detErr.message);
         }
 
+        // Un pedido que Bihr ya ha comprado no se vuelve a enviar.
+        if (order.bihr_order_id) {
+          return res.status(400).json({ error: 'Este pedido ya está confirmado en Bihr' });
+        }
+
         try {
-          const { createBihrV3Cart } = await import('./lib/bihr-v3.js');
-          const peticion = await createBihrV3Cart({
-            customerReference: `order_${order.id}`,
+          const { createBihrV3Cart, prepararCarritoBihr } = await import('./lib/bihr-v3.js');
+          const direccion = {
+            firstName: deliveryAddress.firstName,
+            lastName: deliveryAddress.lastName,
+            line1: deliveryAddress.street,
+            line2: deliveryAddress.companyName || '',
+            zipCode: deliveryAddress.zipCode,
+            town: deliveryAddress.city,
+            country: deliveryAddress.countryCode,
+            phone: deliveryAddress.phoneNumber,
+          };
+          // Bihr exige una referencia única por carrito (desde junio de 2026): la primera vez es
+          // `order_<id>`; al reenviar (o si Bihr dice que ya existe) se le añade un sufijo.
+          const referencia = (reenvio: boolean) =>
+            reenvio ? `order_${order.id}_${Date.now().toString(36)}` : `order_${order.id}`;
+          const crear = (ref: string) => createBihrV3Cart({
+            customerReference: ref,
             entries: items.map((it: any) => ({ partNumber: it.productCode, quantity: it.quantity })),
             deliveryMode: 'Default',
             // Con esta dirección, Bihr entrega directamente al cliente final.
-            dropShippingAddress: {
-              firstName: deliveryAddress.firstName,
-              lastName: deliveryAddress.lastName,
-              line1: deliveryAddress.street,
-              line2: deliveryAddress.companyName || '',
-              zipCode: deliveryAddress.zipCode,
-              town: deliveryAddress.city,
-              country: deliveryAddress.countryCode,
-              phone: deliveryAddress.phoneNumber,
-            },
+            dropShippingAddress: direccion,
           });
+          const esReenvio = Boolean(order.bihr_request_id);
+          let creada;
+          try {
+            creada = await crear(referencia(esReenvio));
+          } catch (e1: any) {
+            if (esReenvio || !/referen|unique|duplic|already/i.test(String(e1?.message || ''))) throw e1;
+            creada = await crear(referencia(true));
+          }
 
-          const requestId = peticion.id || '';
-          const cartId = peticion.cartId || '';
-          const estado = peticion.status || 'unknown';
-          // Si Bihr cancela la petición (p. ej. «Could not get shipping step»), el
-          // pedido queda marcado como error y se puede volver a enviar.
-          const cancelado = /cancel|fail|error/i.test(estado);
+          // Se espera a que Bihr termine y a que el carrito traiga el modo de entrega (hasta ~50 s).
+          const listo = await prepararCarritoBihr(creada, '');
+          const peticion = listo.peticion;
+          const requestId = peticion.id || creada.id || '';
+          const estado = peticion.status || creada.status || 'unknown';
+          const cartId = listo.cartId;
+          // Bihr marca «Cancelled» el carrito aunque quede utilizable (manual: «parcialmente listo»):
+          // el pedido solo es un error si no hay carrito o no tiene modo de entrega.
+          const fallida = /fail|error/i.test(estado);
+          const utilizable = Boolean(listo.carrito) && listo.modoEntregaOk && !fallida;
+          const enCurso = !listo.finalizada;
+          const nuevoEstado = utilizable || enCurso ? 'pending_bihr' : 'error';
+          const motivo = utilizable
+            ? null
+            : peticion.errorMessage
+              || (enCurso ? 'Bihr aún no ha terminado de preparar el carrito' : 'Bihr no ha preparado el carrito')
+              + (listo.carrito && !listo.modoEntregaOk ? ' (sin modo de entrega)' : '');
 
           await db.execute(sql`
             UPDATE orders
             SET bihr_request_id = ${requestId || null},
                 bihr_cart_id = ${cartId || null},
-                bihr_cart_status = ${estado},
+                bihr_cart_status = ${listo.carrito?.status || estado},
                 bihr_dropshipping_ok = ${dropeable},
+                bihr_delivery_cost = ${listo.deliveryCost},
+                bihr_total = ${listo.total},
+                bihr_delivery_mode_ok = ${utilizable},
                 bihr_message = ${peticion.errorMessage || null},
-                dropshipping_status = ${cancelado ? 'error' : 'pending_bihr'}
+                dropshipping_status = ${nuevoEstado}
             WHERE id = ${orderIdInt}
           `);
 
-          // Notificación push al administrador sobre el estado del dropshipping.
-          try {
-            const { notifyDropshippingStatus } = await import('./pushService.js');
-            await notifyDropshippingStatus({ orderId: orderIdInt, status: 'pending_bihr' });
-          } catch (pushErr: any) {
-            console.error('[DROPSHIPPING PUSH ERROR]:', pushErr.message);
+          // Solo se avisa al móvil de los problemas: quien pulsa el botón ya está viendo el resultado.
+          if (nuevoEstado === 'error') {
+            try {
+              const { notifyDropshippingStatus } = await import('./pushService.js');
+              await notifyDropshippingStatus({ orderId: orderIdInt, status: 'error', motivo: motivo || undefined });
+            } catch (pushErr: any) {
+              console.error('[DROPSHIPPING PUSH ERROR]:', pushErr.message);
+            }
           }
 
+          const eur = (c: number | null) => (c == null ? '—' : `${(c / 100).toFixed(2).replace('.', ',')} €`);
           return res.json({
             success: true,
             requestId,
             cartId,
             status: estado,
-            cancelado,
+            cartStatus: listo.carrito?.status || estado,
+            // «listo» = se puede confirmar: carrito con modo de entrega.
+            listo: utilizable,
+            enCurso,
+            cancelado: /cancel|fail|error/i.test(estado),
+            deliveryCost: listo.deliveryCost,
+            total: listo.total,
+            puntoEnvio: listo.puntoEnvio,
+            modoEntregaOk: utilizable,
+            dropshippingStatus: nuevoEstado,
             dropshippingAllowed: dropeable,
             message: peticion.errorMessage || null,
+            resumen: utilizable
+              ? `Carrito ${cartId} listo en Bihr: envío ${eur(listo.deliveryCost)} · total ${eur(listo.total)}${listo.puntoEnvio ? ` · punto de envío ${listo.puntoEnvio}` : ''}`
+              : (motivo || 'Bihr no ha preparado el carrito'),
           });
         } catch (e: any) {
           console.error('[DROPSHIPPING SEND ERROR]:', e);

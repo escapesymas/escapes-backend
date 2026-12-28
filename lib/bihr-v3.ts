@@ -234,3 +234,69 @@ export async function getBihrV3ProductDetails(partNumbers: string[]): Promise<Ar
   const lista = j?.products || j?.items || j?.data || (Array.isArray(j) ? j : []);
   return Array.isArray(lista) ? lista : [];
 }
+
+const pausa = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Lo que el panel necesita saber de un carrito de Bihr una vez preparado (importes ya en céntimos). */
+export interface CarritoPreparado {
+  /** La petición tal como la dejó Bihr (puede seguir en curso si se agotó la espera). */
+  peticion: BihrRequestState;
+  /** Bihr ya ha terminado con la petición (Finished, Cancelled o Failed). */
+  finalizada: boolean;
+  cartId: string;
+  carrito: BihrCart | null;
+  deliveryCost: number | null;
+  total: number | null;
+  puntoEnvio: string | null;
+  modoEntrega: string | null;
+  modoEntregaOk: boolean;
+}
+
+/**
+ * Espera a que Bihr termine de crear el carrito y lo lee hasta que trae el modo
+ * de entrega. Bihr calcula el envío con retraso (el 28/12/2026 el carrito del #153
+ * tenía modo de entrega minutos después de que la petición saliera «Cancelled»),
+ * así que no basta con mirar una vez. Solo lee: nunca crea ni confirma nada.
+ */
+export async function prepararCarritoBihr(
+  inicial: BihrRequestState,
+  cartIdPrevio = '',
+  presupuestoMs = 50000,
+): Promise<CarritoPreparado> {
+  const inicio = Date.now();
+  const agotado = () => Date.now() - inicio > presupuestoMs;
+  const terminada = (p: BihrRequestState) => /^(finished|cancelled|failed)$/i.test(String(p?.status || ''));
+  let peticion = inicial;
+
+  // 1) Que Bihr acabe con la petición.
+  while (!terminada(peticion) && !agotado()) {
+    await pausa(3000);
+    peticion = (await getBihrV3Request(inicial.id).catch(() => null as any)) || peticion;
+  }
+  const cartIdDe = (p: BihrRequestState) =>
+    p?.cartId || cartIdPrevio || (/Cart \[([0-9]+)\]/i.exec(p?.errorMessage || '') || [])[1] || '';
+  const cartId = cartIdDe(peticion);
+
+  // 2) Que el carrito traiga el modo de entrega (si Bihr no ha fallado del todo).
+  const modoOk = (c: BihrCart | null) =>
+    Boolean(c?.deliveryModePerShippingPoint && Object.keys(c.deliveryModePerShippingPoint).length > 0);
+  let carrito: BihrCart | null = cartId ? await getBihrV3CartSafe(cartId) : null;
+  const falloTotal = /failed/i.test(String(peticion?.status || ''));
+  while (cartId && !falloTotal && !modoOk(carrito) && !agotado()) {
+    await pausa(5000);
+    carrito = (await getBihrV3CartSafe(cartId)) || carrito;
+  }
+
+  // Bihr da los importes en euros; en la base van en céntimos.
+  return {
+    peticion,
+    finalizada: terminada(peticion),
+    cartId,
+    carrito,
+    deliveryCost: carrito?.deliveryCost != null ? Math.round(Number(carrito.deliveryCost) * 100) : null,
+    total: carrito?.totalPrice != null ? Math.round(Number(carrito.totalPrice) * 100) : null,
+    puntoEnvio: carrito?.entriesPerShippingPoint ? Object.keys(carrito.entriesPerShippingPoint).join(', ') : null,
+    modoEntrega: carrito?.deliveryModePerShippingPoint ? JSON.stringify(carrito.deliveryModePerShippingPoint) : null,
+    modoEntregaOk: modoOk(carrito),
+  };
+}
