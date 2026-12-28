@@ -27,7 +27,7 @@ ALLOW=(
   products product_links product_variation_attributes product_variations
   product_attributes product_attribute_terms attribute_descriptions description_translations name_translations
   categories tags vehicle_models vehicle_brands brand_logos pricing_rules promotions
-  shipping_methods shipping_zones tax_rules catalog_meta schema_migrations order_note_templates
+  shipping_methods shipping_zones tax_rules catalog_meta schema_migrations order_note_templates content_translations
 )
 # ── Tablas que se crean VACÍAS: clientes, pedidos, chats, avisos, cuentas, secretos y copias de seguridad ─────────
 DENY=(

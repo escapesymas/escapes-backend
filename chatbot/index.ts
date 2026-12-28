@@ -224,9 +224,15 @@ const ANON_CONTEXT = 'Visitante sin sesión iniciada: no tienes acceso a sus ped
  * (como mucho 3 veces, avisando al modelo de qué palabras sobran) y se queda la mejor. reasoning_split deja el razonamiento
  * aparte y reasoning_effort lo mantiene corto.
  */
-export async function generateReply(systemPrompt: string, history: ChatMessage[], allowedText: string): Promise<{
+/** Regla que se añade al prompt cuando el cliente escribe en portugués (la web manda `idioma: 'pt'`). */
+export const PT_RULE = 'Responde siempre en portugués de Portugal (no brasileiro), con frases completas y sin palabras en español ni en inglés, salvo nombres de productos o marcas.';
+
+export async function generateReply(systemPrompt: string, history: ChatMessage[], allowedText: string, opts: { portugues?: boolean } = {}): Promise<{
   raw: string; finishReason: string | null; tokens: number; attempts: number; notes: string[];
 }> {
+  // En portugués no se comprueban las palabras contra el diccionario español (solo chino, vacío y cortes).
+  const pt = !!opts.portugues;
+  if (pt) systemPrompt = `${systemPrompt}\n\n${PT_RULE}`;
   let extra = '';
   let tokens = 0;
   let attempts = 0;
@@ -252,10 +258,10 @@ export async function generateReply(systemPrompt: string, history: ChatMessage[]
     const close = [...content.matchAll(/<\/\s*(mm:)?think(ing)?\s*>/gi)].pop();
     if (close) content = content.slice(close.index! + close[0].length);
     const raw = /think/i.test(content) ? stripThinking(content) : content;
-    const english = foreignWords(raw, allowedText);
-    const garbled = garbledTokens(raw, allowedText);
+    const english = pt ? [] : foreignWords(raw, allowedText);
+    const garbled = pt ? [] : garbledTokens(raw, allowedText);
     const seen = new Set([...english, ...garbled.map((g) => g.toLowerCase())]);
-    const unknown = unknownWords(raw, allowedText).filter((w) => !seen.has(w));
+    const unknown = pt ? [] : unknownWords(raw, allowedText).filter((w) => !seen.has(w));
     const cjk = CJK_ANY_RE.test(raw);
     const score = (!raw.trim() ? 20 : 0) + (cjk ? 5 : 0) + (finishReason === 'length' ? 3 : 0) + (english.length + garbled.length) * 2 + unknown.length;
     if (!best || score < best.score) best = { raw, score, finishReason };
@@ -272,10 +278,12 @@ export async function generateReply(systemPrompt: string, history: ChatMessage[]
   let raw = best?.raw || '';
   // Último recurso si sigue trayendo chino o inglés: se quita y se arregla la puntuación china.
   raw = raw.replace(/。/g, '. ').replace(/，/g, ', ').replace(/：/g, ': ').replace(CJK_RE, '').replace(/[ \t]{2,}/g, ' ');
-  const leftover = foreignWords(raw, allowedText);
-  if (leftover.length) raw = stripForeignWords(raw, leftover);
-  for (const g of garbledTokens(raw, allowedText)) raw = raw.split(g).join('');
-  raw = stripUnknownForeign(raw, allowedText);
+  if (!pt) {
+    const leftover = foreignWords(raw, allowedText);
+    if (leftover.length) raw = stripForeignWords(raw, leftover);
+    for (const g of garbledTokens(raw, allowedText)) raw = raw.split(g).join('');
+    raw = stripUnknownForeign(raw, allowedText);
+  }
   return { raw, finishReason: best?.finishReason ?? null, tokens, attempts, notes };
 }
 
@@ -322,6 +330,8 @@ export async function chatHandler(req: Request, res: Response) {
     return res.status(400).json({ error: 'Se requiere al menos un mensaje del usuario.' });
   }
   const cleanInput = lastUserMsg.content;
+  // `idioma: 'pt'` (web en portugués): la respuesta sale en portugués de Portugal. Sin él, o 'es', todo igual que antes.
+  const portugues = (req.body as any)?.idioma === 'pt';
   // Conversación (la genera el navegador) para guardar cada turno.
   const sessionKey = validSessionKey((req.body as any)?.sessionId);
 
@@ -413,7 +423,7 @@ export async function chatHandler(req: Request, res: Response) {
     // Si pide una persona expresamente, o no tenemos lo que busca (o no para su moto), se le ofrece aunque el modelo
     // no ponga la marca: botón de hablar con un asesor o, fuera de horario, de dejarle un mensaje.
     let offerHuman = ASKS_HUMAN_RE.test(cleanInput) || !!catalog.noMatch || catalog.kind === 'complaint';
-    const gen = await generateReply(systemPrompt, history, allowedText);
+    const gen = await generateReply(systemPrompt, history, allowedText, { portugues });
     const { tokens, finishReason, attempts } = gen;
     let raw = gen.raw;
 

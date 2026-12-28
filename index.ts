@@ -2221,6 +2221,7 @@ const catalogLimiter = rateLimit({
 });
 
 import { chatHandler, chatHealthHandler } from './chatbot/index.js';
+import { translateText, categoryTranslations, startCategoryTranslation } from './lib/content-translation.js';
 
 const chatLimiter = rateLimit({
   keyGenerator: clientKey,
@@ -8035,6 +8036,75 @@ app.post('/api/reviews', formsLimiter, async (req, res) => {
 app.get('/api/chat/health', chatHealthHandler);
 
 app.post('/api/chat/message', chatLimiter, chatHandler);
+
+// ── Traducción bajo demanda del catálogo al portugués (lib/content-translation.ts) ──
+// Solo productos publicados. Lo que aún no está traducido se devuelve sin traducir (null o fuera del mapa).
+const i18nLimiter = rateLimit({
+  keyGenerator: clientKey,
+  windowMs: 10 * 60 * 1000,
+  max: 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Demasiadas peticiones de traducción. Inténtalo de nuevo en unos minutos.' }
+});
+const I18N_BATCH_WAIT_MS = 3000;
+
+// GET /api/i18n/producto/:sku → { name, description } (null = sin traducir)
+app.get('/api/i18n/producto/:sku', i18nLimiter, async (req, res) => {
+  try {
+    const { rows: [p] } = await pool.query(
+      `SELECT id, name, description FROM products WHERE sku = $1 AND status = 'published' LIMIT 1`,
+      [String(req.params.sku)]
+    );
+    if (!p) return res.status(404).json({ error: 'Producto no encontrado' });
+    const [name, description] = await Promise.all([
+      translateText(p.name),
+      p.description ? translateText(p.description, { html: true }) : Promise.resolve(null),
+    ]);
+    res.json({ name, description });
+  } catch (err) {
+    console.error('[i18n] producto:', err);
+    res.status(500).json({ error: 'No se pudo traducir el producto' });
+  }
+});
+
+// POST /api/i18n/nombres { ids: number[] } (máx. 48) → { nombres: { [id]: string } }
+// Lo que ya está en caché vuelve al momento; lo que falta se traduce y se espera como mucho 3 s.
+app.post('/api/i18n/nombres', i18nLimiter, async (req, res) => {
+  try {
+    const raw = (req.body as any)?.ids;
+    if (!Array.isArray(raw) || raw.length > 48) return res.status(400).json({ error: 'Envía de 1 a 48 ids en "ids".' });
+    const ids = [...new Set(raw.map(Number).filter((n: number) => Number.isInteger(n) && n > 0))];
+    if (!ids.length) return res.json({ nombres: {} });
+    const { rows } = await pool.query<{ id: number; name: string }>(
+      `SELECT id, name FROM products WHERE id = ANY($1::int[]) AND status = 'published'`,
+      [ids]
+    );
+    const nombres: Record<string, string> = {};
+    const jobs = rows.map((r) => translateText(r.name).then((t) => { if (t) nombres[String(r.id)] = t; }).catch(() => {}));
+    await Promise.race([Promise.all(jobs), new Promise((resolve) => setTimeout(resolve, I18N_BATCH_WAIT_MS))]);
+    res.json({ nombres });
+  } catch (err) {
+    console.error('[i18n] nombres:', err);
+    res.status(500).json({ error: 'No se pudieron traducir los nombres' });
+  }
+});
+
+// GET /api/i18n/categorias → { categorias: { [nombreEnEspañol]: string } } con lo que hay en caché;
+// lo que falta se traduce en segundo plano en lotes.
+app.get('/api/i18n/categorias', i18nLimiter, async (_req, res) => {
+  try {
+    const { rows } = await pool.query<{ name: string }>(
+      `SELECT DISTINCT name FROM categories WHERE name IS NOT NULL AND name <> ''`
+    );
+    const { categorias, missing } = await categoryTranslations(rows.map((r) => r.name));
+    if (missing.length) startCategoryTranslation(missing);
+    res.json({ categorias });
+  } catch (err) {
+    console.error('[i18n] categorias:', err);
+    res.status(500).json({ error: 'No se pudieron traducir las categorías' });
+  }
+});
 
 // ================================================================
 // ARRANQUE
