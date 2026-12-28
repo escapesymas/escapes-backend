@@ -23,6 +23,8 @@ let sincronizando = false;
 /** Los códigos de estado que se han visto, en cristiano. El resto se enseña tal cual los da Bihr. */
 const ESTADOS: Record<string, string> = {
   ORDER_RECEIVED_AT_ERP: 'Recibido por Bihr (en tramitación)',
+  ORDER_CREATED_AT_ERP: 'Registrado en el sistema de Bihr (pedido creado)',
+  CREATED: 'Creado en Bihr',
 };
 export function estadoBihrLegible(codigo: string | null | undefined): string {
   const c = String(codigo || '').trim();

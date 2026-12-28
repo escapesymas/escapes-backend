@@ -44,6 +44,8 @@ describe('pedido de Bihr', () => {
 
   it('el estado conocido sale en español y el desconocido tal cual', () => {
     expect(estadoBihrLegible('ORDER_RECEIVED_AT_ERP')).toBe('Recibido por Bihr (en tramitación)');
+    expect(estadoBihrLegible('ORDER_CREATED_AT_ERP')).toBe('Registrado en el sistema de Bihr (pedido creado)');
+    expect(estadoBihrLegible('CREATED')).toBe('Creado en Bihr');
     expect(estadoBihrLegible('ALGO_NUEVO')).toBe('ALGO_NUEVO');
     expect(estadoBihrLegible(null)).toBe('Sin estado');
   });
