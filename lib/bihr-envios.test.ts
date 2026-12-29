@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 
-vi.mock('../bihrService.js', () => ({ getBihrToken: async () => 'x' }));
+vi.mock('./bihr-v3.js', () => ({ getBihrV3Token: async () => 'x' }));
 
 const { resumirEnvios, interpretarSeguimiento } = await import('./bihr-envios.js');
 

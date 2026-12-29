@@ -170,7 +170,12 @@ export async function sincronizarPedidoBihr(bihrOrderId: string, orderId?: numbe
       ]
     );
     await espera(PAUSA_MS);
-    if (await sincronizarEnvios(bihrOrderId, orderId)) cambio = true;
+    // Si falla la consulta de envíos, la copia del pedido ya guardada sigue siendo buena.
+    try {
+      if (await sincronizarEnvios(bihrOrderId, orderId)) cambio = true;
+    } catch (e: any) {
+      console.error(`[BIHR PEDIDOS] envíos de ${bihrOrderId}:`, e?.message || e);
+    }
     return { estado: r.estado, cambio };
   } catch (e: any) {
     // Se anota el fallo sin perder la última copia buena.

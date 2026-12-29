@@ -7,7 +7,8 @@
  * todos los pedidos si Bihr parte un carrito en varios.
  * Solo lee: nunca crea ni confirma nada en Bihr.
  */
-import { getBihrToken } from '../bihrService.js';
+// La sesión de la v3 vale también en la v2.1, y sabe esperar: Bihr ha llegado a tardar 52 s en darla.
+import { getBihrV3Token } from './bihr-v3.js';
 
 const BIHR_API_BASE = process.env.BIHR_API_BASE || 'https://api.bihr.net';
 
@@ -119,7 +120,7 @@ export function interpretarSeguimiento(entrada: unknown): { seguimiento: string;
 
 /** Pregunta a la v2.1 por los envíos (ticket = petición de la v3). Sin datos todavía devuelve una lista vacía. */
 export async function pedirEnviosBihr(ticket: string): Promise<ResumenEnvios> {
-  const token = await getBihrToken();
+  const token = await getBihrV3Token();
   const res = await fetch(`${BIHR_API_BASE}/api/v2.1/Order/datalist?orderId=${encodeURIComponent(ticket)}`, {
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
     signal: AbortSignal.timeout(60000),
