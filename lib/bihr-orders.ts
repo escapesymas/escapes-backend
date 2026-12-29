@@ -119,7 +119,10 @@ export async function anotarSeguimientoManual(
 
 /** Los envíos de un pedido: los pide a Bihr, los guarda y los lleva al pedido de la tienda. */
 async function sincronizarEnvios(bihrOrderId: string, orderId?: number | null): Promise<boolean> {
-  const envio = await pedirEnviosBihr(bihrOrderId);
+  const peticion = orderId
+    ? (await pool.query('SELECT bihr_request_id FROM orders WHERE id = $1', [orderId])).rows[0]?.bihr_request_id
+    : null;
+  const envio = await pedirEnviosBihr(peticion || bihrOrderId);
   // Una respuesta vacía no borra lo que ya había (puede ser un seguimiento puesto a mano).
   if (envio.envios.length) {
     await pool.query('UPDATE bihr_orders SET shipments = $2::jsonb WHERE bihr_order_id = $1',

@@ -2,8 +2,9 @@
  * Envíos de un pedido de Bihr: bultos, transportista y seguimiento (29/12/2026).
  *
  * La API v3 da las entregas (`deliveryOrders`) sin número de seguimiento ni fecha de
- * salida: esos datos solo los tiene la v2.1, en `GET /api/v2.1/Order/Data`, que
- * admite el número de pedido que devuelve la v3 (comprobado con #151 y #153).
+ * salida: esos datos solo los tiene la v2.1, en `GET /api/v2.1/Order/datalist`, que
+ * admite como ticket la petición de la v3 (comprobado con #151 y #153) y devuelve
+ * todos los pedidos si Bihr parte un carrito en varios.
  * Solo lee: nunca crea ni confirma nada en Bihr.
  */
 import { getBihrToken } from '../bihrService.js';
@@ -116,15 +117,15 @@ export function interpretarSeguimiento(entrada: unknown): { seguimiento: string;
   return { seguimiento: numero, url: numero.startsWith('JJD') ? DHL + numero : null };
 }
 
-/** Pregunta a la v2.1 por los envíos de un pedido. Sin datos todavía devuelve una lista vacía. */
-export async function pedirEnviosBihr(bihrOrderId: string): Promise<ResumenEnvios> {
+/** Pregunta a la v2.1 por los envíos (ticket = petición de la v3). Sin datos todavía devuelve una lista vacía. */
+export async function pedirEnviosBihr(ticket: string): Promise<ResumenEnvios> {
   const token = await getBihrToken();
-  const res = await fetch(`${BIHR_API_BASE}/api/v2.1/Order/Data?orderId=${encodeURIComponent(bihrOrderId)}`, {
+  const res = await fetch(`${BIHR_API_BASE}/api/v2.1/Order/datalist?orderId=${encodeURIComponent(ticket)}`, {
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
     signal: AbortSignal.timeout(60000),
   });
   if (res.status === 204) return resumirEnvios(null);
-  if (!res.ok) throw new Error(`Bihr v2.1 Order/Data (${res.status}): ${(await res.text()).slice(0, 300)}`);
+  if (!res.ok) throw new Error(`Bihr v2.1 Order/datalist (${res.status}): ${(await res.text()).slice(0, 300)}`);
   const cuerpo = await res.text();
   return resumirEnvios(cuerpo.trim() ? JSON.parse(cuerpo) : null);
 }
