@@ -6901,22 +6901,31 @@ scheduleJob('traducciones', async () => {
 // ================================================================
 // Merchant Center lo descarga una vez al día. Se sirve comprimido si el cliente lo admite.
 const feedLimiter = rateLimit({ keyGenerator: clientKey, windowMs: 60 * 60 * 1000, max: 30, standardHeaders: true, legacyHeaders: false });
-app.get(['/feeds/google.xml', '/feeds/google.xml.gz'], feedLimiter, async (req: any, res: any) => {
-  const { FEED_FILE } = await import('./lib/google-feed.js');
-  const stat = await fs.promises.stat(FEED_FILE).catch(() => null);
+/** Sirve un feed (español o portugués) ya generado: comprimido si el cliente lo admite. */
+async function serveGoogleFeed(file: string, req: any, res: any) {
+  const stat = await fs.promises.stat(file).catch(() => null);
   if (!stat) return res.status(503).type('text/plain').send('El feed se está generando; vuelve a intentarlo en unos minutos.');
   res.setHeader('Last-Modified', stat.mtime.toUTCString());
   res.setHeader('Cache-Control', 'public, max-age=3600');
   if (req.path.endsWith('.gz')) {
     res.type('application/gzip');
-    return fs.createReadStream(FEED_FILE).pipe(res);
+    return fs.createReadStream(file).pipe(res);
   }
   res.type('application/xml; charset=utf-8');
   if (/\bgzip\b/.test(String(req.headers['accept-encoding'] || ''))) {
     res.setHeader('Content-Encoding', 'gzip');
-    return fs.createReadStream(FEED_FILE).pipe(res);
+    return fs.createReadStream(file).pipe(res);
   }
-  return fs.createReadStream(FEED_FILE).pipe(zlib.createGunzip()).pipe(res);
+  return fs.createReadStream(file).pipe(zlib.createGunzip()).pipe(res);
+}
+app.get(['/feeds/google.xml', '/feeds/google.xml.gz'], feedLimiter, async (req: any, res: any) => {
+  const { FEED_FILE } = await import('./lib/google-feed.js');
+  return serveGoogleFeed(FEED_FILE, req, res);
+});
+// Feed para Portugal (mismos criterios y g:id; solo productos con nombre traducido).
+app.get(['/feeds/google-pt.xml', '/feeds/google-pt.xml.gz'], feedLimiter, async (req: any, res: any) => {
+  const { FEED_FILE_PT } = await import('./lib/google-feed.js');
+  return serveGoogleFeed(FEED_FILE_PT, req, res);
 });
 
 /** Una vez al día, a partir de las 8:00 de Madrid (después de ocultar los descatalogados de las 7:00). */
