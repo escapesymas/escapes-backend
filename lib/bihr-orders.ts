@@ -10,11 +10,16 @@
  * consultar uno por su número. Por eso solo se sincronizan los pedidos que hace este
  * panel (`orders.bihr_order_id`); lo que se compre a mano en mybihr.com no aparece.
  *
+ * Envíos (29/12/2026): el seguimiento sale de `lib/bihr-envios.ts` (API v2.1). Cuando
+ * Bihr lo publica, el pedido de la tienda pasa solo a «Enviado». Al cliente no se le
+ * escribe desde aquí.
+ *
  * Hacia Bihr solo se lee: aquí nunca se crea un carrito ni se confirma un pedido.
  * Se apaga con `BIHR_WATCH_DISABLED=true` (como la vigilancia).
  */
 import { pool } from '../db.js';
 import { isStaging } from './app-env.js';
+import { pedirEnviosBihr, type ResumenEnvios } from './bihr-envios.js';
 
 const PAUSA_MS = 1200; // Bihr limita a ~1 llamada por segundo
 const espera = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -53,6 +58,86 @@ export function resumirPedidoBihr(respuesta: any) {
   };
 }
 
+/**
+ * Lleva el envío que dice Bihr al pedido de la tienda: seguimiento y estado «Enviado».
+ * Devuelve true solo si es una novedad. Un pedido cancelado o reembolsado conserva su estado.
+ */
+export async function aplicarEnvioAlPedido(
+  orderId: number,
+  envio: ResumenEnvios,
+  autor: { actor: string; origen: 'bihr' | 'panel' } = { actor: 'Bihr', origen: 'bihr' },
+): Promise<boolean> {
+  if (!envio.enviado) return false;
+  const seguimiento = envio.seguimiento?.slice(0, 255) || null;
+  const url = envio.url?.slice(0, 500) || null;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    // El historial del pedido anota quién trajo el cambio (trigger de la migración 053).
+    await client.query(`SELECT set_config('app.actor', $1, true), set_config('app.source', $2, true)`,
+      [autor.actor.slice(0, 120), autor.origen]);
+    const antes = await client.query(
+      'SELECT dropshipping_status, tracking_number FROM orders WHERE id = $1 FOR UPDATE', [orderId]);
+    const previo = antes.rows[0];
+    if (!previo) {
+      await client.query('ROLLBACK');
+      return false;
+    }
+    await client.query(
+      `UPDATE orders
+          SET dropshipping_status = 'shipped',
+              tracking_number = COALESCE($2, tracking_number),
+              tracking_url = COALESCE($3, tracking_url),
+              status = CASE WHEN status IN ('paid', 'processing') THEN 'shipped' ELSE status END
+        WHERE id = $1`,
+      [orderId, seguimiento, url]);
+    await client.query('COMMIT');
+    return previo.dropshipping_status !== 'shipped' || Boolean(seguimiento && previo.tracking_number !== seguimiento);
+  } catch (e) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+/**
+ * Seguimiento escrito a mano en el panel: la API de Bihr no siempre publica la salida
+ * (29/12/2026: #151 y #153 con DHL en mybihr.com y la API sin entregas).
+ */
+export async function anotarSeguimientoManual(
+  orderId: number,
+  dato: { seguimiento: string; url: string | null },
+  actor: string,
+): Promise<boolean> {
+  const envio = { seguimiento: dato.seguimiento, url: dato.url, transportista: null, fechaSalida: null };
+  const novedad = await aplicarEnvioAlPedido(
+    orderId, { envios: [envio], enviado: true, seguimiento: dato.seguimiento, url: dato.url }, { actor, origen: 'panel' });
+  await pool.query('UPDATE bihr_orders SET shipments = $2::jsonb WHERE order_id = $1', [orderId, JSON.stringify([envio])]);
+  return novedad;
+}
+
+/** Los envíos de un pedido: los pide a Bihr, los guarda y los lleva al pedido de la tienda. */
+async function sincronizarEnvios(bihrOrderId: string, orderId?: number | null): Promise<boolean> {
+  const envio = await pedirEnviosBihr(bihrOrderId);
+  // Una respuesta vacía no borra lo que ya había (puede ser un seguimiento puesto a mano).
+  if (envio.envios.length) {
+    await pool.query('UPDATE bihr_orders SET shipments = $2::jsonb WHERE bihr_order_id = $1',
+      [bihrOrderId, JSON.stringify(envio.envios)]);
+  }
+  if (!orderId) return false;
+  const novedad = await aplicarEnvioAlPedido(orderId, envio);
+  if (novedad) {
+    try {
+      const { notifyDropshippingStatus } = await import('../pushService.js');
+      await notifyDropshippingStatus({ orderId, status: 'shipped', trackingNumber: envio.seguimiento || undefined });
+    } catch (e: any) {
+      console.error('[BIHR PEDIDOS] no se pudo avisar del envío:', e?.message || e);
+    }
+  }
+  return novedad;
+}
+
 /** Pregunta a Bihr por un pedido y guarda la copia. Devuelve el estado de Bihr. */
 export async function sincronizarPedidoBihr(bihrOrderId: string, orderId?: number | null): Promise<{ estado: string | null; cambio: boolean }> {
   const { getBihrV3Order } = await import('./bihr-v3.js');
@@ -60,7 +145,7 @@ export async function sincronizarPedidoBihr(bihrOrderId: string, orderId?: numbe
     const respuesta = await getBihrV3Order(bihrOrderId);
     const r = resumirPedidoBihr(respuesta);
     const previo = await pool.query('SELECT bihr_status FROM bihr_orders WHERE bihr_order_id = $1', [bihrOrderId]);
-    const cambio = previo.rows.length === 0 || previo.rows[0].bihr_status !== r.estado;
+    let cambio = previo.rows.length === 0 || previo.rows[0].bihr_status !== r.estado;
     await pool.query(
       `INSERT INTO bihr_orders (bihr_order_id, order_id, bihr_status, customer_reference, bihr_created_at,
                                 delivery_cost_cents, total_cents, entries, delivery_orders, delivery_address, raw,
@@ -81,6 +166,8 @@ export async function sincronizarPedidoBihr(bihrOrderId: string, orderId?: numbe
         JSON.stringify(r.direccion), JSON.stringify(respuesta ?? null),
       ]
     );
+    await espera(PAUSA_MS);
+    if (await sincronizarEnvios(bihrOrderId, orderId)) cambio = true;
     return { estado: r.estado, cambio };
   } catch (e: any) {
     // Se anota el fallo sin perder la última copia buena.

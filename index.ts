@@ -4093,7 +4093,8 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
           SELECT o.id AS order_id, o.status AS our_status, o.dropshipping_status, o.shipping_data, o.created_at AS our_created,
                  o.bihr_order_id, o.bihr_request_id, o.tracking_number,
                  b.bihr_status, b.customer_reference, b.bihr_created_at, b.delivery_cost_cents, b.total_cents,
-                 b.entries, b.delivery_orders, b.delivery_address, b.raw, b.last_synced_at, b.last_status_change_at, b.last_error
+                 b.entries, b.delivery_orders, b.delivery_address, b.raw, b.last_synced_at, b.last_status_change_at, b.last_error,
+                 b.shipments, o.tracking_url
           FROM orders o
           LEFT JOIN bihr_orders b ON b.bihr_order_id = o.bihr_order_id
           WHERE coalesce(o.bihr_order_id, '') <> ''
@@ -4129,6 +4130,10 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
           direccion: o.delivery_address || null,
           raw: o.raw || null,
           tracking: o.tracking_number || null,
+          trackingUrl: o.tracking_url || null,
+          envios: o.shipments || [],
+          // El número con el que Bihr lo llama en sus correos, facturas y en mybihr.com.
+          numeroBihr: (Array.isArray(o.raw) ? o.raw : []).map((r: any) => r?.code).filter(Boolean),
           sincronizado: o.last_synced_at ? new Date(o.last_synced_at).toISOString() : null,
           cambioEstado: o.last_status_change_at ? new Date(o.last_status_change_at).toISOString() : null,
           error: o.last_error || null,
@@ -4520,6 +4525,30 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
         }
       }
 
+      // Seguimiento a mano: se pega el número de DHL (o su enlace) y el pedido pasa a «Enviado».
+      // No escribe al cliente.
+      case 'set-tracking': {
+        if (req.method !== 'POST') return res.status(405).end();
+        const orderIdInt = parseInt(req.body?.orderId);
+        if (!orderIdInt) return res.status(400).json({ error: 'Falta orderId' });
+        const { interpretarSeguimiento } = await import('./lib/bihr-envios.js');
+        const dato = interpretarSeguimiento(req.body?.tracking);
+        if (!dato) return res.status(400).json({ error: 'Pega el número de seguimiento (por ejemplo JJD…) o el enlace completo' });
+        const existe = await pool.query('SELECT id FROM orders WHERE id = $1', [orderIdInt]);
+        if (existe.rows.length === 0) return res.status(404).json({ error: 'Pedido no encontrado' });
+        const { anotarSeguimientoManual } = await import('./lib/bihr-orders.js');
+        await anotarSeguimientoManual(orderIdInt, dato, String(jwtUser?.email || `usuario ${jwtUser?.user_id ?? '?'}`));
+        const r = (await pool.query(
+          'SELECT status, dropshipping_status, tracking_number, tracking_url FROM orders WHERE id = $1', [orderIdInt])).rows[0];
+        return res.json({
+          success: true,
+          status: r.status,
+          dropshippingStatus: r.dropshipping_status,
+          trackingNumber: r.tracking_number,
+          trackingUrl: r.tracking_url,
+        });
+      }
+
       case 'query-dropshipping-status': {
         const { orderId } = req.query as any;
         if (!orderId) return res.status(400).json({ error: 'Falta orderId' });
@@ -4537,7 +4566,7 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
 
         try {
           // Con la v3: si ya hay pedido, se consulta el pedido; si no, el carrito.
-          const { getBihrV3Request, getBihrV3Cart, getBihrV3Order } = await import('./lib/bihr-v3.js');
+          const { getBihrV3Request, getBihrV3Cart } = await import('./lib/bihr-v3.js');
 
           let bihrStatus = '';
           let cartId = order.bihr_cart_id || '';
@@ -4563,18 +4592,18 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
               dropshippingStatus = 'error';
             }
             if (peticion.orderId) {
-              const datos = await getBihrV3Order(peticion.orderId).catch(() => null as any);
-              const d = Array.isArray(datos) ? datos[0] : null;
-              if (d) {
-                // Bihr da los importes en euros; aquí se guardan en céntimos.
-                deliveryCost = d.deliveryCost != null ? Math.round(Number(d.deliveryCost) * 100) : deliveryCost;
-                totalBihr = d.totalPrice != null ? Math.round(Number(d.totalPrice) * 100) : totalBihr;
-                const entrega = (d.deliveryOrders || [])[0] || null;
-                if (entrega) {
-                  trackingNumber = entrega.transporterId || trackingNumber;
-                  if (entrega.dispatchDate) dropshippingStatus = 'shipped';
-                }
-              }
+              // Ya es un pedido: se sincroniza como en «Pedidos Bihr» (copia, envío y seguimiento).
+              const { sincronizarPedidoBihr } = await import('./lib/bihr-orders.js');
+              await sincronizarPedidoBihr(peticion.orderId, orderIdInt);
+              const al = (await pool.query(
+                `SELECT o.dropshipping_status, o.tracking_number, o.tracking_url, b.total_cents, b.delivery_cost_cents
+                   FROM orders o LEFT JOIN bihr_orders b ON b.bihr_order_id = $2
+                  WHERE o.id = $1`, [orderIdInt, peticion.orderId])).rows[0];
+              deliveryCost = al?.delivery_cost_cents ?? deliveryCost;
+              totalBihr = al?.total_cents ?? totalBihr;
+              dropshippingStatus = al?.dropshipping_status || dropshippingStatus;
+              trackingNumber = al?.tracking_number || null;
+              trackingUrl = al?.tracking_url || null;
             } else if (cartId) {
               // El carrito: aquí se ve lo que Bihr cobra por el envío.
               const carrito = await getBihrV3Cart(cartId).catch(() => null as any);

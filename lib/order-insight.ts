@@ -59,7 +59,9 @@ function statusLogEvents(rows: any[]): TimelineEvent[] {
     const from = r.old_status ? ORDER_STATUS_ES[r.old_status] || r.old_status : '—';
     const to = ORDER_STATUS_ES[r.new_status] || r.new_status;
     const who = r.actor
-      ? `por ${r.actor} desde ${r.source === 'lote' ? 'el cambio en lote del panel' : 'el panel'}`
+      ? (r.source === 'bihr'
+        ? 'automáticamente al publicar Bihr el envío'
+        : `por ${r.actor} desde ${r.source === 'lote' ? 'el cambio en lote del panel' : 'el panel'}`)
       : 'automático (aviso de Stripe, reembolso o sistema)';
     return { at: new Date(r.created_at).toISOString(), kind: 'estado' as const, tone: 'info' as const, title: `Estado: ${from} → ${to}`, detail: who };
   });

@@ -477,7 +477,7 @@ export async function notifyDropshippingStatus(info: { orderId: number; status: 
   const motivo = info.motivo ? `${info.motivo.slice(0, 140)}${info.motivo.length > 140 ? '…' : ''} ` : '';
   const bodies: Record<string, string> = {
     pending_bihr: 'Esperando a que Bihr lo prepare y envíe.',
-    shipped: info.trackingNumber ? `Seguimiento: ${info.trackingNumber}. El cliente ya tiene el correo.` : 'Ya está en camino.',
+    shipped: info.trackingNumber ? `Seguimiento: ${info.trackingNumber}. Al cliente no se le ha escrito.` : 'Ya está en camino. Al cliente no se le ha escrito.',
     cancelled: `${motivo}Revisa el pedido: hay que buscar alternativa o reembolsar.`,
     error: `${motivo}Revisa el pedido en el panel.`,
   };
