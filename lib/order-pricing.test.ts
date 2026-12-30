@@ -210,3 +210,19 @@ describe('quoteOrder: política de envío (19,99 €, gratis desde 200 €) y tr
     expect(q.discountCents).toBe(0);
   });
 });
+
+describe('porte de los neumáticos', () => {
+  beforeEach(() => { db.products = []; db.coupon = null; });
+  const neumatico = (cost: number) => [{ id: 1, name: 'Neumático de prueba', price: 8000, sale_price: 0, promo_price: null, stock: 8, cost }];
+
+  it('10 € por neumático', async () => {
+    db.products = neumatico(4000);
+    expect((await quoteOrder({ cart: [{ id: 1, quantity: 1 }] })).shippingCents).toBe(1000);
+    expect((await quoteOrder({ cart: [{ id: 1, quantity: 4 }] })).shippingCents).toBe(4000);
+  });
+
+  it('gratis si el coste a Bihr llega a 1.000 € y el pedido a 200 €', async () => {
+    db.products = neumatico(25000);
+    expect((await quoteOrder({ cart: [{ id: 1, quantity: 4 }] })).shippingCents).toBe(0);
+  });
+});

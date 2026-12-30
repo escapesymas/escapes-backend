@@ -14,8 +14,11 @@ export const ORDER_TIERS = [
   { min: 150, discountPercent: 5, freeShipping: false }, // el envío gratis empieza en 200 € (shipping_methods)
 ];
 const DEFAULT_SHIPPING_CENTS = 1999;
-/** Los neumáticos de Bihr viajan como un paquete cada uno: 25 € por unidad si el coste total a Bihr no llega a 1.000 €. */
-const TIRE_SHIPPING_PER_UNIT_CENTS = 2500;
+/**
+ * Los neumáticos de Bihr viajan como un paquete cada uno: se cobran 10 € por unidad si el coste total
+ * a Bihr no llega a 1.000 € (eran 25 € hasta el 30/12/2026).
+ */
+const TIRE_SHIPPING_PER_UNIT_CENTS = 1000;
 const BIHR_FREE_TIRE_SHIPPING_COST_CENTS = 100000;
 const TIRE_EXCLUDE_RE = /\b(accesorio|equipamiento|reparaci[oó]n|desmontadora|prensa|calentador|funda|c[aá]mara|bici|bicicleta|patinete|v[aá]lvula|man[oó]metro|kit|spray|espuma)\b/i;
 
@@ -131,7 +134,7 @@ export async function quoteOrder(input: QuoteInput, opts: { redeemCoupon?: boole
   let promoCents = 0;
   // Cuánto se puede descontar como máximo sin bajar del margen mínimo (céntimos).
   let roomCents = 0;
-  // Envío especial de neumáticos Bihr: 25 € por unidad si el coste total a Bihr < 1.000 €.
+  // Envío especial de neumáticos Bihr: un porte por unidad si el coste total a Bihr < 1.000 €.
   let bihrCostCents = 0;
   let tireUnits = 0;
   let nonTireUnits = 0;
@@ -183,7 +186,7 @@ export async function quoteOrder(input: QuoteInput, opts: { redeemCoupon?: boole
   let discountPercent = tier?.discountPercent || 0;
   if (tier?.freeShipping) shippingCents = 0;
 
-  // Cada neumático de Bihr cuenta como un paquete independiente (25 €/ud) salvo si el pedido a Bihr llega a 1.000 € de coste.
+  // Cada neumático de Bihr cuenta como un paquete independiente salvo si el pedido a Bihr llega a 1.000 € de coste.
   if (tireUnits > 0 && bihrCostCents < BIHR_FREE_TIRE_SHIPPING_COST_CENTS) {
     const tireShippingCents = tireUnits * TIRE_SHIPPING_PER_UNIT_CENTS;
     shippingCents = nonTireUnits === 0 ? tireShippingCents : shippingCents + tireShippingCents;
