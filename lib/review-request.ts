@@ -76,9 +76,10 @@ export async function pedirOpinion(
     throw new OpinionNoPedida('Este cliente pidió que no le escribamos', 409);
   }
 
+  // Solo productos con ficha: la de uno descatalogado o duplicado da 404.
   const lineas = (await pool.query(
     `SELECT p.name, p.sku FROM order_items oi JOIN products p ON p.id = oi.product_id
-      WHERE oi.order_id = $1 ORDER BY oi.id LIMIT 3`, [orderId])).rows;
+      WHERE oi.order_id = $1 AND p.status = 'published' ORDER BY oi.id LIMIT 3`, [orderId])).rows;
 
   // Se marca antes de enviar (un doble clic o dos pasadas no mandan dos) y se desmarca si falla.
   const marca = await pool.query(

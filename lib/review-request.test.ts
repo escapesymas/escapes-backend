@@ -107,6 +107,12 @@ describe('entregas de DHL', () => {
 describe('plantilla', () => {
   const datos = { orderId: 151, orderDate: '2026-12-27', customerName: 'Ana', products: [{ name: 'Filtro <1>', url: 'https://escapesymas.com/producto/x#opiniones' }] };
 
+  it('sin productos con ficha no ofrece ningún enlace a la web', () => {
+    const r = renderEmail('order-review', { ...datos, products: [] });
+    expect(r.text).not.toContain('Opina sobre lo que has comprado');
+    expect(r.html).not.toContain('Dejar mi opinión');
+  });
+
   it('sin enlace de Google no lo nombra; con él es el botón principal', () => {
     const sin = renderEmail('order-review', datos);
     expect(sin.html).not.toContain('Google');

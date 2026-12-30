@@ -449,9 +449,7 @@ export function orderReview(d: OrderReviewData): RenderedEmail {
 
 Esperamos que tu pedido #${num} haya llegado bien. Nos gustaría saber qué te ha parecido la compra, desde que buscaste la pieza hasta que la tuviste en casa.
 ${d.googleUrl ? `\nTu reseña en Google nos ayuda muchísimo: ${d.googleUrl}\n` : ''}
-Opina sobre lo que has comprado:
-${d.products.map((x) => `- ${x.name}: ${x.url}`).join('\n')}
-
+${d.products.length ? `Opina sobre lo que has comprado:\n${d.products.map((x) => `- ${x.name}: ${x.url}`).join('\n')}\n` : ''}
 ¿Algo no ha ido bien? Responde a este correo y lo arreglamos.
 Si prefieres que no te pidamos opinión, respóndenos con «baja».${signature}`;
 
