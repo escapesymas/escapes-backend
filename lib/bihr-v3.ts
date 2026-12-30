@@ -301,22 +301,86 @@ export async function prepararCarritoBihr(
   };
 }
 
+const MAX_LINEA = 35;
+
+/** Número de la calle: «39», «21 A», «N°39», «Numero 25» (no el «2» de «2 de Mayo» ni el «3º» de un piso). */
+const NUMERO_CALLE = /(?:(?<![\p{L}\d])(?:n\s?[º°]|n\.|n[uú]m\.?|n[uú]mero)\s*)?(?<![\p{L}\d])(\d{1,4}\s?[a-h](?![\p{L}\dº°ª])|\d{1,4}(?=\s*(?:$|[,\-/(]|(?:portal|ptal|escalera|esc|piso|puerta|pta|bloque|bl|bajo|izq|dcha)(?![\p{L}]))|\s+\d))/iu;
+
+const TIPOS_DE_VIA: Array<[RegExp, string]> = [
+  [/^calle\s+/i, 'C/ '], [/^(avenida|avda\.?)\s+/i, 'Av. '], [/^plaza\s+/i, 'Pza. '], [/^paseo\s+/i, 'Po. '],
+  [/^carretera\s+/i, 'Ctra. '], [/^urbanizaci[oó]n\s+/i, 'Urb. '], [/^traves[ií]a\s+/i, 'Trv. '],
+];
+
+/** Portal, escalera, piso y puerta en pocas letras. */
+function abreviarResto(resto: string): string {
+  return resto
+    .replace(/(?<![\p{L}])(portal|ptal)(?![\p{L}])\.?/giu, 'P')
+    .replace(/(?<![\p{L}])(escalera|esc)(?![\p{L}])\.?/giu, 'Es')
+    .replace(/(?<![\p{L}])piso(?![\p{L}])/giu, '')
+    .replace(/(?<![\p{L}])(puerta|pta)(?![\p{L}])\.?/giu, 'Pta')
+    .replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
 /**
- * Deja la dirección del cliente final como la espera Bihr (SAP): calle de hasta
- * 35 caracteres (el resto pasa a la línea 2) y teléfono español con prefijo +34.
+ * Acorta el nombre de la calle hasta `hueco` letras, de menos a más: tipo de vía, «de/del/la», y
+ * las primeras palabras en iniciales (las dos últimas se respetan).
+ */
+function acortarCalle(calle: string, hueco: number): string {
+  if (calle.length <= hueco) return calle;
+  let c = TIPOS_DE_VIA.reduce((v, [de, a]) => v.replace(de, a), calle);
+  if (c.length <= hueco) return c;
+  c = c.replace(/(?<=\s|^)(de|del|la|las|los)\s+/giu, '');
+  const tipo = /^(C\/|Av\.|Pza\.|Po\.|Ctra\.|Urb\.|Trv\.)\s+/.exec(c)?.[0] || '';
+  const palabras = c.slice(tipo.length).split(' ');
+  let iniciales = '';
+  while (`${tipo}${iniciales}${iniciales ? ' ' : ''}${palabras.join(' ')}`.length > hueco && palabras.length > 2) {
+    iniciales += `${palabras.shift()![0]}.`;
+  }
+  return `${tipo}${iniciales}${iniciales ? ' ' : ''}${palabras.join(' ')}`;
+}
+
+/** Corta por palabra: [lo que cabe, lo que sobra]. */
+function cortar(texto: string, max: number): [string, string] {
+  if (texto.length <= max) return [texto, ''];
+  let corte = texto.lastIndexOf(' ', max);
+  if (corte < 10) corte = max;
+  return [texto.slice(0, corte).trim(), texto.slice(corte).trim()];
+}
+
+/**
+ * Las dos líneas de la calle. El número del portal va SIEMPRE en la primera (y el piso, si cabe):
+ * el 30/12/2026 dos entregas de DHL fallaron con el número en la línea 2.
+ */
+function partirCalle(linea1: string, linea2: string): [string, string] {
+  const juntas = `${linea1} ${linea2}`.trim();
+  if (juntas.length <= MAX_LINEA) return [juntas, ''];
+  if (linea1.length <= MAX_LINEA && NUMERO_CALLE.test(linea1)) return [linea1, linea2];
+
+  const m = NUMERO_CALLE.exec(linea1);
+  const calle = m ? linea1.slice(0, m.index).replace(/[\s,\-]+$/, '') : '';
+  if (!m || !calle) {
+    const [a, sobra] = cortar(linea1, MAX_LINEA);
+    return [a, `${sobra} ${linea2}`.trim()];
+  }
+  const numero = m[1].trim();
+  const resto = `${linea1.slice(m.index + m[0].length).replace(/^[\s,\-]+/, '')} ${linea2}`.trim();
+
+  const cola = `${numero} ${abreviarResto(resto)}`.trim();
+  const conTodo = `${acortarCalle(calle, MAX_LINEA - cola.length - 1)} ${cola}`;
+  if (conTodo.length <= MAX_LINEA) return [conTodo, ''];
+  const [corta] = cortar(acortarCalle(calle, MAX_LINEA - numero.length - 1), MAX_LINEA - numero.length - 1);
+  return [`${corta} ${numero}`, resto];
+}
+
+/**
+ * Deja la dirección del cliente final como la espera Bihr (SAP): líneas de calle de hasta
+ * 35 caracteres y teléfono español con prefijo +34.
  * Medido el 28/12/2026: los carritos con la calle entera y el teléfono sin prefijo
  * no calculaban el envío ni con `Cheapest`; con esto y `Cheapest` sí.
  */
 export function normalizarDireccionBihr(d: BihrAddress): BihrAddress {
-  const MAX = 35;
-  let l1 = String(d.line1 || '').replace(/\s+/g, ' ').trim();
-  let l2 = String(d.line2 || '').replace(/\s+/g, ' ').trim();
-  if (l1.length > MAX) {
-    let corte = l1.lastIndexOf(' ', MAX);
-    if (corte < 10) corte = MAX;
-    l2 = `${l1.slice(corte).trim()}${l2 ? ' ' + l2 : ''}`.trim();
-    l1 = l1.slice(0, corte).trim();
-  }
+  const limpia = (v: unknown) => String(v || '').replace(/\s+/g, ' ').trim();
+  const [l1, l2] = partirCalle(limpia(d.line1), limpia(d.line2));
   let tel = String(d.phone || '').replace(/[\s.\-()]/g, '');
   const esEspana = !d.country || /^es$/i.test(d.country);
   if (esEspana && /^[6-9]\d{8}$/.test(tel)) tel = `+34${tel}`;

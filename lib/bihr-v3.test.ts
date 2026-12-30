@@ -103,15 +103,33 @@ describe('dirección para Bihr', () => {
     expect(normalizarDireccionBihr(base).line2).toBe('');
   });
 
-  it('una calle larga se corta por palabra en 35 y el resto va a la línea 2', () => {
-    const d = normalizarDireccionBihr({ ...base, line1: 'Calle de los Hermanos Garcia Noblejas Numero 25, 3B' });
+  it.each([
+    // Las dos entregas que fallaron el 30/12/2026, con el número en la línea 2.
+    ['Calle Francisco Fernández Ordóñez N°39', 'C/ Francisco Fernández Ordóñez 39', ''],
+    ['Juan Antonio Vallejo Najera Botas 25, Ptal. i, 8B', 'J.A. Vallejo Najera Botas 25 P i 8B', ''],
+    ['Calle de los Hermanos Garcia Noblejas Numero 25, 3B', 'C/ Hermanos Garcia Noblejas 25 3B', ''],
+    ['Calle de las casas 21 A Cubas de la sagra', 'C/ casas 21 A Cubas de la sagra', ''],
+  ])('«%s»: el número va en la primera línea', (calle, linea1, linea2) => {
+    const d = normalizarDireccionBihr({ ...base, line1: calle });
+    expect([d.line1, d.line2]).toEqual([linea1, linea2]);
     expect(d.line1.length).toBeLessThanOrEqual(35);
-    expect(`${d.line1} ${d.line2}`).toBe('Calle de los Hermanos Garcia Noblejas Numero 25, 3B');
   });
 
-  it('lo que ya había en la línea 2 se conserva detrás', () => {
-    const d = normalizarDireccionBihr({ ...base, line1: 'Calle de los Hermanos Garcia Noblejas Numero 25', line2: 'Portal 2' });
-    expect(d.line2.endsWith('Portal 2')).toBe(true);
+  it('si el piso no cabe, pasa a la línea 2 pero el número se queda en la primera', () => {
+    const d = normalizarDireccionBihr({ ...base, line1: 'Avenida de la Constitución Española 128, Urbanización Los Almendros, chalet 14' });
+    expect(d.line1).toMatch(/ 128$/);
+    expect(d.line1.length).toBeLessThanOrEqual(35);
+    expect(d.line2).toBe('Urbanización Los Almendros, chalet 14');
+  });
+
+  it('no toma por número el de «2 de Mayo»', () => {
+    const d = normalizarDireccionBihr({ ...base, line1: 'Calle del Dos de Mayo y de los Héroes 2 de Mayo, 7' });
+    expect(d.line1).toMatch(/ 7$/);
+  });
+
+  it('lo que hay en la línea 2 sube a la primera si cabe', () => {
+    const d = normalizarDireccionBihr({ ...base, line2: '3 B' });
+    expect([d.line1, d.line2]).toEqual(['Calle Corta 1 3 B', '']);
   });
 
   it('el móvil español de 9 cifras recibe +34; los que ya llevan prefijo no cambian', () => {
