@@ -6680,8 +6680,19 @@ app.post('/api/orders/finalize', async (req: any, res: any) => {
       }
     }
 
+    // Para la encuesta de reseñas de Google en «pedido confirmado». Solo llega aquí quien ha
+    // demostrado el pago con su paymentId.
+    let survey: { email: string; country: string } | undefined;
+    if (paymentStatus === 'processing') {
+      try {
+        const sd = JSON.parse(String((ownerRes.rows[0] as any).shipping_data || '{}'));
+        if (sd.email) survey = { email: String(sd.email).trim(), country: String(sd.country || 'ES').toUpperCase() };
+      } catch { /* sin datos de envío no hay encuesta */ }
+    }
+
     // totalCents: para registrar la compra con su importe en las estadísticas (Umami).
     res.json({
+      survey,
       success: true,
       orderId: parsedOrderId,
       alreadyProcessed: !transitioned,
