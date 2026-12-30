@@ -433,6 +433,45 @@ Sigue tu envío: ${d.trackingUrl}${signature}`;
   return { subject, text, html };
 }
 
+export interface OrderReviewData {
+  orderId: number | string;
+  orderDate?: Date | string | null;
+  customerName?: string;
+  /** Enlace de «escribir reseña» de Google; sin él no se nombra Google. */
+  googleUrl?: string;
+  products: Array<{ name: string; url: string }>;
+}
+
+export function orderReview(d: OrderReviewData): RenderedEmail {
+  const num = formatOrderNumber(d.orderId, d.orderDate);
+  const subject = `¿Qué tal tu compra? · ${BRAND}`;
+  const text = `Hola${d.customerName ? ` ${d.customerName}` : ''},
+
+Esperamos que tu pedido #${num} haya llegado bien. Nos gustaría saber qué te ha parecido la compra, desde que buscaste la pieza hasta que la tuviste en casa.
+${d.googleUrl ? `\nTu reseña en Google nos ayuda muchísimo: ${d.googleUrl}\n` : ''}
+Opina sobre lo que has comprado:
+${d.products.map((x) => `- ${x.name}: ${x.url}`).join('\n')}
+
+¿Algo no ha ido bien? Responde a este correo y lo arreglamos.
+Si prefieres que no te pidamos opinión, respóndenos con «baja».${signature}`;
+
+  const enlace = (x: { name: string; url: string }) =>
+    p(`<a href="${escapeHtml(x.url)}" style="color:${C.text};text-decoration:underline">Opinar sobre ${escapeHtml(x.name)}</a>`);
+  const [primero, ...resto] = d.products;
+  const html = shell(`
+    ${heading('¿Qué tal tu compra?')}
+    ${greeting(d.customerName)}
+    ${p(`Esperamos que tu pedido <strong style="color:${C.text}">#${escapeHtml(num)}</strong> haya llegado bien. Nos gustaría saber qué te ha parecido la compra, desde que buscaste la pieza hasta que la tuviste en casa.`)}
+    ${d.googleUrl
+      ? `${p('Si tienes un minuto, tu reseña en Google nos ayuda muchísimo:')}${button(d.googleUrl, 'Dejar reseña en Google')}${d.products.length ? p('También puedes opinar en nuestra web:') : ''}${d.products.map(enlace).join('')}`
+      : primero
+        ? `${p(`Tu opinión sobre <strong style="color:${C.text}">${escapeHtml(primero.name)}</strong> ayuda a otros moteros a elegir.`)}${button(primero.url, 'Dejar mi opinión')}${resto.map(enlace).join('')}`
+        : ''}
+    ${note('¿Algo no ha ido bien? Responde a este correo y lo arreglamos. Si prefieres que no te pidamos opinión, respóndenos con «baja».')}
+  `, 'Cuéntanos cómo ha ido la compra');
+  return { subject, text, html };
+}
+
 export interface OrderCancelledData {
   orderId: number | string;
   orderDate?: Date | string | null;
@@ -802,6 +841,7 @@ type TemplateMap = {
   'refund-processed': RefundProcessedData;
   'refund-rejected': RefundRejectedData;
   'chat-rating': ChatRatingData;
+  'order-review': OrderReviewData;
 };
 
 export type TemplateName = keyof TemplateMap;
@@ -829,6 +869,7 @@ export function renderEmail<K extends keyof TemplateMap>(template: K, data: Temp
     case 'refund-processed':    return refundProcessed(data as any);
     case 'refund-rejected':     return refundRejected(data as any);
     case 'chat-rating':         return chatRating(data as any);
+    case 'order-review':        return orderReview(data as any);
     default: {
       const unknown = (template as string) || 'unknown';
       throw new Error(`Unknown email template: ${unknown}`);

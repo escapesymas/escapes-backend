@@ -7,7 +7,7 @@
  */
 import { pool } from '../db.js';
 
-export type StatusChangeSource = 'panel' | 'lote';
+export type StatusChangeSource = 'panel' | 'lote' | 'dhl';
 
 /** Cambia el estado de uno o varios pedidos y devuelve cuántos ha tocado. Ignora ids no válidos. */
 export async function setOrdersStatus(

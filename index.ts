@@ -3387,6 +3387,8 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
             trackingUrl: order.tracking_url,
             trackingEmailSentAt: order.tracking_email_sent_at ? new Date(order.tracking_email_sent_at).toISOString() : null,
             trackingEmailNumber: order.tracking_email_number || null,
+            deliveredAt: order.delivered_at ? new Date(order.delivered_at).toISOString() : null,
+            reviewEmailSentAt: order.review_email_sent_at ? new Date(order.review_email_sent_at).toISOString() : null,
             costTotal: order.cost_total || 0,
             notes: notesRes.rows,
             invoiceNumber: invCheck.rows.length > 0 ? (invCheck.rows[0] as any).invoice_number : null,
@@ -4562,6 +4564,20 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
           return res.json({ success: true, ...r });
         } catch (e) {
           if (e instanceof SeguimientoNoEnviado) return res.status(e.estado).json({ error: e.message });
+          throw e;
+        }
+      }
+
+      case 'send-review-request': {
+        if (req.method !== 'POST') return res.status(405).end();
+        const orderIdInt = parseInt(req.body?.orderId);
+        if (!orderIdInt) return res.status(400).json({ error: 'Falta orderId' });
+        const { pedirOpinion, OpinionNoPedida } = await import('./lib/review-request.js');
+        try {
+          const r = await pedirOpinion(orderIdInt, { reenviar: req.body?.reenviar === true });
+          return res.json({ success: true, ...r });
+        } catch (e) {
+          if (e instanceof OpinionNoPedida) return res.status(e.estado).json({ error: e.message });
           throw e;
         }
       }
@@ -6917,6 +6933,13 @@ scheduleJob('bihr-vigilancia', () => {
     .then((m) => m.vigilarPeticionesBihr())
     .catch((e) => console.error('[BIHR WATCH ERROR]:', e?.message || e));
 }, 10 * 60_000);
+
+// Entregas de DHL y correo para pedir la opinión (apagado hasta activarlo en app_settings).
+scheduleJob('resenas-entrega', () => {
+  import('./lib/review-request.js')
+    .then(async (m) => { await m.revisarEntregas(); await m.enviarOpinionesPendientes(); })
+    .catch((e) => console.error('[OPINIONES ERROR]:', e?.message || e));
+}, 60 * 60_000);
 
 // Copia de los pedidos confirmados en Bihr (para la pestaña «Pedidos Bihr» del panel): cada 15 min, solo lee.
 scheduleJob('bihr-pedidos-sync', () => {
