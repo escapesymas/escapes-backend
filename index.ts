@@ -6357,6 +6357,11 @@ app.get('/api/orders/my-orders', requireAuth, async (req: any, res: any) => {
   try {
     const userId = req.user.user_id;
 
+    // Pedidos sin pagar hechos sin cuenta con su correo (ya confirmado): pasan a la suya y puede pagarlos aquí.
+    await import('./lib/guest-orders.js')
+      .then((m) => m.reclamarPedidosSinPagar(userId))
+      .catch((e) => console.error('[PEDIDOS DE INVITADO]:', e?.message || e));
+
     const ordersRes = await db.execute(sql`
       SELECT * FROM orders WHERE user_id = ${userId} ORDER BY created_at DESC
     `);
