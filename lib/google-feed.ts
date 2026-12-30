@@ -15,6 +15,7 @@ import { pipeline } from 'stream/promises';
 import { Readable } from 'stream';
 import crypto from 'crypto';
 import { pool } from '../db.js';
+import { fotosParaGoogle } from './feed-images.js';
 
 const SITE_URL = (process.env.PUBLIC_SITE_URL || 'https://escapesymas.com').replace(/\/$/, '');
 export const FEED_DIR = path.join(process.cwd(), 'uploads', 'feeds');
@@ -213,6 +214,13 @@ async function* feedChunks(stats: { items: number; skipped: Record<string, numbe
     const { rows } = await pool.query<FeedRow & { name_pt?: string | null; description_pt?: string | null }>(PRODUCT_SQL(pt), [lastId, BATCH]);
     if (!rows.length) break;
     let out = '';
+    // La foto principal tiene que medir 500×500 (lib/feed-images.ts). De ocho en ocho para no saturar.
+    for (let i = 0; i < rows.length; i += 8) {
+      await Promise.all(rows.slice(i, i + 8).map(async (r) => {
+        const fotos = (Array.isArray(r.images) ? r.images : []).map(srcOf).filter((s) => s.startsWith('/uploads/'));
+        r.images = await fotosParaGoogle(fotos);
+      }));
+    }
     for (const r of rows) {
       const it = pt
         ? feedItem(r, categoryPath, { name: r.name_pt || '', description: r.description_pt ?? null })
