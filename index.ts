@@ -3385,6 +3385,8 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
             dropshippingStatus: order.dropshipping_status || 'not_sent',
             trackingNumber: order.tracking_number,
             trackingUrl: order.tracking_url,
+            trackingEmailSentAt: order.tracking_email_sent_at ? new Date(order.tracking_email_sent_at).toISOString() : null,
+            trackingEmailNumber: order.tracking_email_number || null,
             costTotal: order.cost_total || 0,
             notes: notesRes.rows,
             invoiceNumber: invCheck.rows.length > 0 ? (invCheck.rows[0] as any).invoice_number : null,
@@ -4547,6 +4549,21 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
           trackingNumber: r.tracking_number,
           trackingUrl: r.tracking_url,
         });
+      }
+
+      // Correo al cliente con su número de seguimiento. Solo sale cuando se pulsa el botón.
+      case 'send-tracking': {
+        if (req.method !== 'POST') return res.status(405).end();
+        const orderIdInt = parseInt(req.body?.orderId);
+        if (!orderIdInt) return res.status(400).json({ error: 'Falta orderId' });
+        const { enviarSeguimientoAlCliente, SeguimientoNoEnviado } = await import('./lib/tracking-email.js');
+        try {
+          const r = await enviarSeguimientoAlCliente(orderIdInt, { reenviar: req.body?.reenviar === true });
+          return res.json({ success: true, ...r });
+        } catch (e) {
+          if (e instanceof SeguimientoNoEnviado) return res.status(e.estado).json({ error: e.message });
+          throw e;
+        }
       }
 
       case 'query-dropshipping-status': {

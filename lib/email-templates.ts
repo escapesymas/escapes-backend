@@ -417,7 +417,7 @@ export function orderShipped(d: OrderShippedData): RenderedEmail {
   const subject = `Tu pedido #${num} está en camino · ${BRAND}`;
   const text = `Hola${d.customerName ? ` ${d.customerName}` : ''},
 
-Tu pedido #${num} ha salido de nuestro almacén${d.carrier ? ` con ${d.carrier}` : ''}.
+Tu pedido #${num} ya está en camino${d.carrier ? ` con ${d.carrier}` : ''}.
 
 Número de seguimiento: ${d.trackingNumber}
 Sigue tu envío: ${d.trackingUrl}${signature}`;
@@ -425,7 +425,7 @@ Sigue tu envío: ${d.trackingUrl}${signature}`;
   const html = shell(`
     ${heading('¡Tu pedido está en camino!')}
     ${greeting(d.customerName)}
-    ${p(`Tu pedido <strong style="color:${C.text}">#${escapeHtml(num)}</strong> ha salido de nuestro almacén${d.carrier ? ` con <strong style="color:${C.text}">${escapeHtml(d.carrier)}</strong>` : ''}.`)}
+    ${p(`Tu pedido <strong style="color:${C.text}">#${escapeHtml(num)}</strong> ya está en camino${d.carrier ? ` con <strong style="color:${C.text}">${escapeHtml(d.carrier)}</strong>` : ''}.`)}
     ${highlight('Número de seguimiento', d.trackingNumber)}
     ${button(d.trackingUrl, 'Seguir mi envío')}
     ${note('El seguimiento puede tardar unas horas en mostrar el primer movimiento.')}
