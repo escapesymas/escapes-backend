@@ -8019,13 +8019,15 @@ app.get('/api/checkout-session', async (req: any, res: any) => {
 // ================================================================
 // PRODUCT REVIEWS
 // ================================================================
+// Público y sin sesión: nunca devolver el correo ni otros datos personales de quien opina.
 app.get('/api/reviews/:productId', async (req, res) => {
   try {
     const productId = parseInt(req.params.productId);
     const { limit = '10', offset = '0' } = req.query as any;
     
     const reviewsRes = await db.execute(sql`
-      SELECT r.id, r.product_id, r.user_id, u.email as user_email, u.avatar_url as avatar_url, COALESCE(u.username, u.first_name, 'Usuario') as username,
+      SELECT r.id, r.product_id, r.user_id, u.avatar_url as avatar_url,
+             CASE WHEN u.username LIKE '%@%' THEN COALESCE(NULLIF(u.first_name, ''), 'Usuario') ELSE COALESCE(u.username, u.first_name, 'Usuario') END as username,
              r.rating, r.title, r.content, r.verified_purchase, r.created_at
       FROM product_reviews r
       LEFT JOIN users u ON r.user_id = u.id
