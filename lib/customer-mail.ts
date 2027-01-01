@@ -93,9 +93,20 @@ export async function planificar(headers: MailHeader[]): Promise<Array<{ folder:
     .map((h) => ({ folder: h.folder, uid: h.uid }));
 }
 
-/** Segundo paso: guarda los correos. Devuelve cuántos son nuevos. */
-export async function guardar(messages: CustomerMail[]): Promise<number> {
+/**
+ * ¿Merece aviso al móvil? Solo lo que llega de un cliente, reciente y sin leer. Lo del formulario de la web ya tiene su
+ * aviso («Mensajes de contacto», garantías…), y el margen de un día evita una ristra de avisos al copiar correo antiguo.
+ */
+export function mereceAviso(m: Pick<CustomerMail, 'folder' | 'from' | 'to' | 'replyTo' | 'date' | 'seen'>, now = Date.now()): boolean {
+  if (m.seen || counterpart(m)?.direction !== 'in') return false;
+  if (parseAddress(m.from)?.address === WEB_FORMS) return false;
+  return now - new Date(m.date).getTime() < 24 * 60 * 60 * 1000;
+}
+
+/** Segundo paso: guarda los correos. Devuelve cuántos son nuevos y de cuáles hay que avisar. */
+export async function guardar(messages: CustomerMail[]) {
   let nuevos = 0;
+  const avisos: Array<{ name: string; address: string; subject: string }> = [];
   for (const m of messages) {
     const c = counterpart(m);
     if (!c || !m.messageId) continue;
@@ -105,9 +116,11 @@ export async function guardar(messages: CustomerMail[]): Promise<number> {
        ON CONFLICT (message_id) DO NOTHING`,
       [m.messageId, c.direction, c.address, c.name, m.subject || '', m.body || '', m.attachments || [], m.date, c.direction === 'out' || m.seen],
     );
-    nuevos += r.rowCount || 0;
+    if (!r.rowCount) continue;
+    nuevos += 1;
+    if (mereceAviso(m)) avisos.push({ name: c.name, address: c.address, subject: m.subject || '' });
   }
-  return nuevos;
+  return { nuevos, avisos };
 }
 
 /** Una fila por cliente, con el último correo y cuántos hay sin leer en el panel. */

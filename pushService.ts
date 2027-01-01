@@ -37,6 +37,7 @@ export const NOTIFICATION_CATEGORIES = [
   { key: 'task_reminder', label: 'Recordatorios de tareas', description: 'Avisos de las tareas que tocan por fecha y hora', urgent: true },
   { key: 'dropshipping_status', label: 'Envíos con Bihr', description: 'Pedidos enviados a Bihr, enviados por Bihr e incidencias', urgent: false },
   { key: 'chat', label: 'Chat con clientes', description: 'Clientes que piden hablar con un asesor y sus mensajes', urgent: true },
+  { key: 'customer_mail', label: 'Correos de clientes', description: 'Cuando un cliente escribe o contesta a info@ (los del formulario van en «Mensajes de contacto»)', urgent: true },
   { key: 'contact', label: 'Mensajes de contacto', description: 'Consultas desde el formulario de la web', urgent: true },
   { key: 'warranty', label: 'Garantías', description: 'Nuevas solicitudes de garantía', urgent: true },
   { key: 'review', label: 'Reseñas', description: 'Opiniones nuevas de productos', urgent: false },
@@ -579,6 +580,17 @@ export async function notifyLiveChat(info: { conversationId: number; title: stri
     })));
   } catch (err: any) {
     console.error('[PUSH CHAT AGENTS ERROR]:', err.message);
+  }
+}
+
+/** Correos recién llegados a info@ (lib/customer-mail.ts). Con muchos a la vez, uno solo que los resume. */
+export async function notifyCustomerMail(mails: Array<{ name: string; address: string; subject: string }>) {
+  const avisos = mails.length > 3
+    ? [{ title: `✉️ ${mails.length} correos nuevos de clientes`, body: mails.map((m) => m.name || m.address).join(', ') }]
+    : mails.map((m) => ({ title: `✉️ Correo de ${m.name || m.address}`, body: m.subject || '(sin asunto)' }));
+  for (const aviso of avisos) {
+    // Sin la dirección en el enlace: las URL quedan en los registros del servidor.
+    await sendNotificationToAll({ ...aviso, body: aviso.body.slice(0, 160), url: adminUrl('mail'), category: 'customer_mail' });
   }
 }
 

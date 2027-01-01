@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { counterpart, isRelevant, parseAddress } from './customer-mail.js';
+import { counterpart, isRelevant, mereceAviso, parseAddress } from './customer-mail.js';
 
 const head = (folder: 'Clientes' | 'INBOX' | 'Sent', from: string, to = 'info@escapesymas.com', replyTo = '') =>
   ({ folder, from, to, replyTo });
@@ -19,6 +19,16 @@ describe('correos de clientes', () => {
   it('lo interno no es de un cliente y lo enviado va hacia fuera', () => {
     expect(counterpart(head('INBOX', 'noreply@escapesymas.com'))).toBeNull();
     expect(counterpart(head('Sent', 'info@escapesymas.com', 'ana@example.com'))).toMatchObject({ direction: 'out', address: 'ana@example.com' });
+  });
+
+  it('avisa de lo recién llegado y sin leer, no de lo antiguo, lo nuestro ni el formulario', () => {
+    const now = Date.parse('2027-01-01T12:00:00Z');
+    const base = { ...head('Clientes', 'ana@example.com'), date: '2027-01-01T11:00:00Z', seen: false };
+    expect(mereceAviso(base, now)).toBe(true);
+    expect(mereceAviso({ ...base, seen: true }, now)).toBe(false);
+    expect(mereceAviso({ ...base, date: '2026-12-28T11:00:00Z' }, now)).toBe(false);
+    expect(mereceAviso({ ...base, folder: 'Sent', to: 'ana@example.com' }, now)).toBe(false);
+    expect(mereceAviso({ ...base, from: 'web@escapesymas.com', replyTo: 'ana@example.com' }, now)).toBe(false);
   });
 
   it('de la bandeja y de Enviados solo entra quien ya es cliente', () => {
