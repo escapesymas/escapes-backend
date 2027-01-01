@@ -41,8 +41,8 @@ describe('quoteOrder: tope de descuentos extra', () => {
     // 200 € con coste 100 €: mucho margen.
     db.products = [{ id: 1, price: 20000, sale_price: 0, promo_price: null, stock: 5, cost: 10000 }];
     const q = await quoteOrder({ cart: [{ id: 1, quantity: 1 }] });
-    expect(q.discountPercent).toBe(5);
-    expect(q.discountCents).toBe(1000);
+    expect(q.discountPercent).toBe(3);
+    expect(q.discountCents).toBe(600);
     expect(q.discountCapped).toBe(false);
   });
 
@@ -85,30 +85,30 @@ describe('quoteOrder: tope de descuentos extra', () => {
 describe('quoteOrder: máximo del 10 % de descuento extra (margen para los asesores)', () => {
   beforeEach(() => { db.products = []; db.coupon = null; });
 
-  it('el tramo más alto es el 10 % (ya no hay 15 % desde 500 €)', async () => {
+  it('el tramo más alto es el 8 % desde 500 €', async () => {
     db.products = roomy(80000);
     const q = await quoteOrder({ cart: [{ id: 1, quantity: 1 }] });
-    expect(q.discountPercent).toBe(10);
-    expect(q.discountCents).toBe(8000);
+    expect(q.discountPercent).toBe(8);
+    expect(q.discountCents).toBe(6400);
     expect(q.nextTier).toBeNull();
   });
 
   it('tramo + cupón no pasan del 10 % y se avisa de cuánto suma el cupón', async () => {
-    db.products = roomy(20000); // 5 % por importe
+    db.products = roomy(20000); // 3 % por importe
     db.coupon = { type: 'percent', value: 10, min_amount: 0 };
     const q = await quoteOrder({ cart: [{ id: 1, quantity: 1 }], promoCode: 'VUELVE10-X' });
     expect(q.discountPercent).toBe(MAX_EXTRA_DISCOUNT_PERCENT);
     expect(q.discountCents).toBe(2000);
     expect(q.promo?.valid).toBe(true);
-    expect(q.promo?.note).toMatch(/suma un 5 %/);
+    expect(q.promo?.note).toMatch(/suma un 7 %/);
   });
 
-  it('con el 10 % por importe el cupón de porcentaje no suma nada', async () => {
-    db.products = roomy(40000);
+  it('con el 8 % por importe un cupón del 5 % suma solo un 2 %', async () => {
+    db.products = roomy(60000);
     db.coupon = { type: 'percent', value: 5, min_amount: 0 };
     const q = await quoteOrder({ cart: [{ id: 1, quantity: 1 }], promoCode: 'VUELVE5-X' });
-    expect(q.discountCents).toBe(4000);
-    expect(q.promo?.note).toMatch(/no suma más/);
+    expect(q.discountCents).toBe(6000);
+    expect(q.promo?.note).toMatch(/suma un 2 %/);
   });
 
   it('sin tramo, un cupón del 10 % se aplica entero y sin aviso', async () => {
@@ -185,17 +185,15 @@ describe('quoteOrder: política de envío (19,99 €, gratis desde 100 €) y tr
     expect((await quoteOf(5000, { country: 'FR' })).shippingCents).toBe(1999);
   });
 
-  it('los tramos por importe: 5 % desde 150 €, 10 % y envío gratis desde 300 €', async () => {
-    const q99 = await quoteOf(9900);
-    expect([q99.discountPercent, q99.shippingCents]).toEqual([0, 1999]);
-    const q100 = await quoteOf(10000);
-    expect([q100.discountPercent, q100.shippingCents]).toEqual([0, 0]);
-    const q150 = await quoteOf(15000);
-    expect([q150.discountPercent, q150.shippingCents]).toEqual([5, 0]);
-    const q250 = await quoteOf(25000);
-    expect([q250.discountPercent, q250.shippingCents]).toEqual([5, 0]);
-    const q300 = await quoteOf(30000);
-    expect([q300.discountPercent, q300.shippingCents]).toEqual([10, 0]);
+  it('los tramos por importe: 3 % desde 150 €, 5 % desde 300 € y 8 % desde 500 €', async () => {
+    const casos: Array<[number, number, number]> = [
+      [9900, 0, 1999], [10000, 0, 0], [14999, 0, 0], [15000, 3, 0], [29999, 3, 0],
+      [30000, 5, 0], [49999, 5, 0], [50000, 8, 0],
+    ];
+    for (const [price, percent, shipping] of casos) {
+      const q = await quoteOf(price);
+      expect([price, q.discountPercent, q.shippingCents]).toEqual([price, percent, shipping]);
+    }
   });
 
   it('el envío no se descuenta y el total cuadra: subtotal − descuento + envío', async () => {

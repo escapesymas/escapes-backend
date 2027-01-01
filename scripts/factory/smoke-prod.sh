@@ -121,12 +121,12 @@ except Exception:
 msgs = []
 if not (200 <= q.get('subtotal', 0) < 300): msgs.append(f"subtotal de prueba fuera de 200-300 € ({q.get('subtotal')})")
 if q.get('shipping') != 0: msgs.append(f"en un pedido de más de 200 € el envío cuesta {q.get('shipping')} €")
-if q.get('discountPercent') != 5: msgs.append(f"entre 200 y 300 € el descuento debería ser 5 % y es {q.get('discountPercent')} %")
+if q.get('discountPercent') != 3: msgs.append(f"entre 200 y 300 € el descuento debería ser 3 % y es {q.get('discountPercent')} %")
 if abs(q.get('total', -1) - (q.get('subtotal', 0) - q.get('discount', 0) + q.get('shipping', 0))) > 0.011: msgs.append("el total no cuadra con subtotal − descuento + envío")
 print("FALLA " + "; ".join(msgs) if msgs else f"OK {q.get('subtotal')}")
 PY
 )"
-    [[ "$CHECK2" == OK* ]] && ok "un pedido de ${CHECK2#OK } € tiene envío gratis y 5 % de descuento, y el total cuadra" || bad "pedido de 200-300 €: ${CHECK2#FALLA }"
+    [[ "$CHECK2" == OK* ]] && ok "un pedido de ${CHECK2#OK } € tiene envío gratis y 3 % de descuento, y el total cuadra" || bad "pedido de 200-300 €: ${CHECK2#FALLA }"
   else
     bad "pedido pequeño: ${CHECK1#FALLA }"
   fi
