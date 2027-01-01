@@ -2,14 +2,14 @@
  * Cálculo del margen neto estimado de un carrito antes de convertirse en pedido.
  *
  * Usa las mismas constantes fiscales y de pasarela que el motor de precios
- * (IVA 21 %, Stripe 1,5 % + 0,25 €, envío 19,99 € gratis desde 200 €, descuento
- * automático del 5 % desde 200 €). Todos los importes van en céntimos.
+ * (IVA 21 %, Stripe 1,5 % + 0,25 €, envío 19,99 € gratis desde 100 €, descuento
+ * automático por importe, los mismos tramos que al cobrar). Todos los importes van en céntimos.
  */
 import { pool } from '../db.js';
 import { VAT, PAYMENT_FEE_PCT, PAYMENT_FEE_FIXED } from './pricing.js';
+import { ORDER_TIERS } from './order-pricing.js';
 
-const FREE_SHIPPING_THRESHOLD_CENTS = 20000;
-const VOLUME_DISCOUNT_PCT = 0.05;
+const FREE_SHIPPING_THRESHOLD_CENTS = 10000;
 const SHIPPING_CENTS = 1999;
 
 export interface CartMarginItem {
@@ -118,9 +118,9 @@ export async function enrichCartsWithMargin<T extends { items: CartMarginItem[] 
       };
     });
 
-    const qualifiesVolume = subtotalCents >= FREE_SHIPPING_THRESHOLD_CENTS;
-    const discountCents = qualifiesVolume ? Math.round(subtotalCents * VOLUME_DISCOUNT_PCT) : 0;
-    const shippingCents = subtotalCents > 0 && !qualifiesVolume ? SHIPPING_CENTS : 0;
+    const tier = ORDER_TIERS.find((t) => subtotalCents >= t.min * 100);
+    const discountCents = Math.round((subtotalCents * (tier?.discountPercent || 0)) / 100);
+    const shippingCents = subtotalCents > 0 && subtotalCents < FREE_SHIPPING_THRESHOLD_CENTS ? SHIPPING_CENTS : 0;
     const afterDiscountCents = Math.max(0, subtotalCents - discountCents);
     const customerTotalCents = afterDiscountCents + shippingCents;
     const netRevenueCents = Math.round(afterDiscountCents / VAT);

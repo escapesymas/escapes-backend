@@ -8,7 +8,7 @@ vi.mock('../db.js', () => ({
     query: vi.fn(async (sql: string) => {
       if (sql.includes('FROM products')) return { rows: db.products };
       if (sql.includes('FROM shipping_zones')) return { rows: [{ id: 1, regions: ['ES'] }] };
-      if (sql.includes('FROM shipping_methods')) return { rows: [{ zone_id: 1, cost: 1999, free_shipping_threshold: 200 }] };
+      if (sql.includes('FROM shipping_methods')) return { rows: [{ zone_id: 1, cost: 1999, free_shipping_threshold: 100 }] };
       if (sql.includes('FROM coupons')) return { rows: db.coupon ? [db.coupon] : [] };
       if (sql.includes('FROM orders')) return { rows: db.orders || [] };
       return { rows: [] };
@@ -163,7 +163,7 @@ describe('quoteOrder: cupón de bienvenida BIENVENIDA5', () => {
   });
 });
 
-describe('quoteOrder: política de envío (19,99 €, gratis desde 200 €) y tramos por importe', () => {
+describe('quoteOrder: política de envío (19,99 €, gratis desde 100 €) y tramos por importe', () => {
   beforeEach(() => { db.products = []; db.coupon = null; db.orders = []; });
 
   const quoteOf = (priceCents: number, extra: Partial<Parameters<typeof quoteOrder>[0]> = {}) => {
@@ -171,13 +171,13 @@ describe('quoteOrder: política de envío (19,99 €, gratis desde 200 €) y tr
     return quoteOrder({ cart: [{ id: 1, quantity: 1 }], ...extra });
   };
 
-  it('por debajo de 200 € el envío cuesta 19,99 €', async () => {
+  it('por debajo de 100 € el envío cuesta 19,99 €', async () => {
     expect((await quoteOf(5000)).shippingCents).toBe(1999);
-    expect((await quoteOf(19999)).shippingCents).toBe(1999);
+    expect((await quoteOf(9999)).shippingCents).toBe(1999);
   });
 
-  it('desde 200 € el envío es gratis', async () => {
-    expect((await quoteOf(20000)).shippingCents).toBe(0);
+  it('desde 100 € el envío es gratis', async () => {
+    expect((await quoteOf(10000)).shippingCents).toBe(0);
     expect((await quoteOf(25000)).shippingCents).toBe(0);
   });
 
@@ -186,10 +186,12 @@ describe('quoteOrder: política de envío (19,99 €, gratis desde 200 €) y tr
   });
 
   it('los tramos por importe: 5 % desde 150 €, 10 % y envío gratis desde 300 €', async () => {
+    const q99 = await quoteOf(9900);
+    expect([q99.discountPercent, q99.shippingCents]).toEqual([0, 1999]);
     const q100 = await quoteOf(10000);
-    expect([q100.discountPercent, q100.shippingCents]).toEqual([0, 1999]);
+    expect([q100.discountPercent, q100.shippingCents]).toEqual([0, 0]);
     const q150 = await quoteOf(15000);
-    expect([q150.discountPercent, q150.shippingCents]).toEqual([5, 1999]);
+    expect([q150.discountPercent, q150.shippingCents]).toEqual([5, 0]);
     const q250 = await quoteOf(25000);
     expect([q250.discountPercent, q250.shippingCents]).toEqual([5, 0]);
     const q300 = await quoteOf(30000);
@@ -221,7 +223,7 @@ describe('porte de los neumáticos', () => {
     expect((await quoteOrder({ cart: [{ id: 1, quantity: 4 }] })).shippingCents).toBe(4000);
   });
 
-  it('gratis si el coste a Bihr llega a 1.000 € y el pedido a 200 €', async () => {
+  it('gratis si el coste a Bihr llega a 1.000 € y el pedido a 100 €', async () => {
     db.products = neumatico(25000);
     expect((await quoteOrder({ cart: [{ id: 1, quantity: 4 }] })).shippingCents).toBe(0);
   });

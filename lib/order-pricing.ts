@@ -11,7 +11,7 @@ import { floorPrice, VAT, PAYMENT_FEE_PCT } from './pricing.js';
 /** Descuento por importe del pedido (sobre el subtotal con IVA español). */
 export const ORDER_TIERS = [
   { min: 300, discountPercent: 10, freeShipping: true },
-  { min: 150, discountPercent: 5, freeShipping: false }, // el envío gratis empieza en 200 € (shipping_methods)
+  { min: 150, discountPercent: 5, freeShipping: false }, // el envío gratis empieza en 100 € (shipping_methods)
 ];
 const DEFAULT_SHIPPING_CENTS = 1999;
 /**

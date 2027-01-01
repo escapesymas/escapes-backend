@@ -51,10 +51,10 @@ try:
 except Exception:
     items = []
 items = items if isinstance(items, list) else []
-# Precio entre 5 y 100 € y con stock: así 200 €/precio da como mucho 40 unidades y el pedido de prueba queda por debajo de 300 €.
+# Precio entre 5 y 49 € y con stock: así los pedidos de prueba de 100 y de 200 € caen en 100-150 y en 200-250.
 for p in items:
     price = p.get('price') or 0
-    if p.get('inStock') and 5 <= price <= 100 and p.get('id') and (p.get('slug') or p.get('sku')):
+    if p.get('inStock') and 5 <= price <= 49 and p.get('id') and (p.get('slug') or p.get('sku')):
         print(p['id'], p.get('slug') or p.get('sku'))
         break
 PY
@@ -70,9 +70,9 @@ except Exception: print(0)")"
 [[ "$COUNT" -gt 10000 ]] && ok "el sitemap cuenta $COUNT productos" || bad "el sitemap cuenta solo $COUNT productos (se esperaban más de 10.000)"
 expect "el feed de Google Shopping existe" 200 "$(code -I "$API/feeds/google.xml")"
 
-echo "· dinero: presupuesto del carrito (envío 19,99 €, gratis desde 200 €)"
+echo "· dinero: presupuesto del carrito (envío 19,99 €, gratis desde 100 €)"
 if [[ -z "$PICK" ]]; then
-  bad "no se encontró un producto con stock y precio entre 5 y 100 € para el presupuesto"
+  bad "no se encontró un producto con stock y precio entre 5 y 49 € para el presupuesto"
 else
   PID="${PICK%% *}"; SLUG="${PICK#* }"
   quote() { curl -s --max-time 40 -X POST "$API/api/cart/quote" -H 'content-type: application/json' \
@@ -94,6 +94,22 @@ PY
   if [[ "$CHECK1" == OK* ]]; then
     ok "un pedido pequeño (${CHECK1#OK } €) paga 19,99 € de envío, sin descuento, y el total cuadra"
     UNIT="${CHECK1#OK }"
+    QTY100="$(python3 -c "import math,sys; print(max(1, math.ceil(100/float(sys.argv[1]))))" "$UNIT")"
+    Q100="$(quote "$QTY100")"
+    CHECK100="$(python3 - "$Q100" <<'PY'
+import json, sys
+try:
+    q = json.loads(sys.argv[1])
+except Exception:
+    print("FALLA respuesta que no es JSON"); sys.exit()
+msgs = []
+if not (100 <= q.get('subtotal', 0) < 150): msgs.append(f"subtotal de prueba fuera de 100-150 € ({q.get('subtotal')})")
+if q.get('shipping') != 0: msgs.append(f"a partir de 100 € el envío sigue costando {q.get('shipping')} €")
+if q.get('discountPercent') != 0: msgs.append(f"por debajo de 150 € no debería haber descuento y hay {q.get('discountPercent')} %")
+print("FALLA " + "; ".join(msgs) if msgs else f"OK {q.get('subtotal')}")
+PY
+)"
+    [[ "$CHECK100" == OK* ]] && ok "un pedido de ${CHECK100#OK } € tiene envío gratis y sin descuento" || bad "pedido de 100-150 €: ${CHECK100#FALLA }"
     QTY="$(python3 -c "import math,sys; print(max(1, math.ceil(200/float(sys.argv[1]))))" "$UNIT")"
     Q2="$(quote "$QTY")"
     CHECK2="$(python3 - "$Q2" <<'PY'
@@ -104,7 +120,7 @@ except Exception:
     print("FALLA respuesta que no es JSON"); sys.exit()
 msgs = []
 if not (200 <= q.get('subtotal', 0) < 300): msgs.append(f"subtotal de prueba fuera de 200-300 € ({q.get('subtotal')})")
-if q.get('shipping') != 0: msgs.append(f"a partir de 200 € el envío sigue costando {q.get('shipping')} €")
+if q.get('shipping') != 0: msgs.append(f"en un pedido de más de 200 € el envío cuesta {q.get('shipping')} €")
 if q.get('discountPercent') != 5: msgs.append(f"entre 200 y 300 € el descuento debería ser 5 % y es {q.get('discountPercent')} %")
 if abs(q.get('total', -1) - (q.get('subtotal', 0) - q.get('discount', 0) + q.get('shipping', 0))) > 0.011: msgs.append("el total no cuadra con subtotal − descuento + envío")
 print("FALLA " + "; ".join(msgs) if msgs else f"OK {q.get('subtotal')}")
