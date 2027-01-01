@@ -36,6 +36,7 @@ import { initSentry, sentryErrorHandler } from './lib/sentry.js';
 import { cdnUrl, cdnBanner } from './lib/uploads-cdn.js';
 import { syncBihrStock, startBihrStockCron, lastBihrStockSync } from './lib/bihr-stock-sync.js';
 import { refreshLiveStock } from './lib/live-stock.js';
+import { listThreads, openThread } from './lib/customer-mail.js';
 import { meiliSearchProducts, reindexMeilisearch, lastReindexSummary, isMeilisearchEnabled, meilisearchBanner } from './lib/search.js';
 import { processStripeEvent, processStripeWebhookRetryQueue, stripeWebhookStats } from './lib/stripe-webhook.js';
 import { constructStripeEvent, handleStripeWebhookEvent } from './lib/stripe-webhook-service.js';
@@ -5927,6 +5928,12 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
         return res.json({ success: true });
       }
 
+      // Correos con clientes (lib/customer-mail.ts): la lista de conversaciones y una de ellas.
+      case 'customer-mail-threads':
+        return res.json(await listThreads());
+      case 'customer-mail-thread':
+        return res.json(await openThread(String(req.query.address || '')));
+
       // Contadores del menú del panel (19/12/2026): antes el panel se bajaba las
       // listas enteras de pedidos, usuarios y carritos cada 5 s solo para poner
       // un número en una insignia. Aquí solo hay COUNTs.
@@ -5937,6 +5944,7 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
             (SELECT count(*) FROM carts WHERE COALESCE(is_deleted, 0) = 0
                AND items IS NOT NULL AND items <> '' AND items <> '[]')::int AS active_carts,
             (SELECT count(*) FROM product_reviews WHERE status <> 'approved')::int AS pending_reviews,
+            (SELECT count(*) FROM customer_emails WHERE direction = 'in' AND read_at IS NULL)::int AS unread_mail,
             (SELECT count(*) FROM users)::int AS total_users,
             (SELECT count(*) FROM products)::int AS total_products
         `);
@@ -5945,6 +5953,7 @@ app.all('/api/admin', adminLimiter, async (req, res) => {
           pendingOrders: Number(row.pending_orders) || 0,
           activeCarts: Number(row.active_carts) || 0,
           pendingReviews: Number(row.pending_reviews) || 0,
+          unreadMail: Number(row.unread_mail) || 0,
           totalUsers: Number(row.total_users) || 0,
           totalProducts: Number(row.total_products) || 0,
         });

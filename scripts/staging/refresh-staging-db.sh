@@ -33,7 +33,7 @@ ALLOW=(
 DENY=(
   admin_notifications admin_push_tokens agent_announcements agent_invitations agent_legal_acceptances agent_notifications
   ai_chat_sessions app_settings cart_abandoned_emails
-  carts chat_agents chat_conversations chat_messages chat_orders chat_quick_replies commission_payouts coupons customer_notes
+  carts chat_agents chat_conversations chat_messages chat_orders chat_quick_replies commission_payouts coupons customer_emails customer_notes
   email_open_tracking email_send_queue garage image_regen_state invoices moto_alert_optout
   moto_alert_seen moto_alerts order_items order_notes order_status_log orders bihr_orders processed_events product_reviews
   push_subscriptions refund_requests seo_autolinks social_content_calendar tasks visitor_sources
