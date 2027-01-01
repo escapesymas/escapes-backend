@@ -6,7 +6,7 @@
 import { pool } from '../db.js';
 import { refreshLiveStock } from './live-stock.js';
 import { resolveTax, toDestinationCents, taxInTotal } from './tax.js';
-import { floorPrice } from './pricing.js';
+import { floorPrice, VAT, PAYMENT_FEE_PCT } from './pricing.js';
 
 /** Descuento por importe del pedido (sobre el subtotal con IVA español). */
 export const ORDER_TIERS = [
@@ -45,6 +45,16 @@ export const MAX_EXTRA_DISCOUNT_PERCENT = 10;
 export const EXTRA_DISCOUNT_MIN_MARGIN = 5;
 /** Lo que nos cuesta de verdad un envío (Bihr cobra 25 €). */
 export const SHIPPING_REAL_COST_CENTS = 2500;
+
+/**
+ * ¿Se puede vender a este precio (céntimos, IVA incluido) sin perder dinero? A 0 € nunca (1/1/2027: había
+ * kits de cadena publicados y con stock a 0 €), ni por debajo del coste más la comisión de la tarjeta.
+ * Sin coste conocido no hay con qué comparar y vale el precio.
+ */
+export function precioSinPerdida(priceCents: number, costCents: number): boolean {
+  if (!(priceCents > 0)) return false;
+  return !(costCents > 0) || priceCents / VAT - costCents - priceCents * PAYMENT_FEE_PCT >= 0;
+}
 
 export interface CartLine { id: number; quantity: number }
 /** Precio pactado por un asesor del chat para un producto (hasta `maxQty` unidades). */
@@ -156,8 +166,11 @@ export async function quoteOrder(input: QuoteInput, opts: { redeemCoupon?: boole
     const list = Number(row.price) || 0;
     const sale = Number(row.sale_price) || 0;
     const price = Number(row.promo_price) || (sale > 0 && sale < list ? sale : list);
-    // Lo que Bihr no entrega al cliente final no se puede vender (26/12/2026).
-    const stock = row.bihr_direct_ok === false ? 0 : (Number(row.stock) || 0);
+    // Lo que Bihr no entrega al cliente final no se puede vender (26/12/2026), ni lo que daría pérdidas:
+    // cuenta como sin stock, así el pedido se rechaza y el carrito ofrece quitarlo.
+    const conPrecio = precioSinPerdida(price, Number(row.cost) || 0);
+    if (!conPrecio) console.warn(`[PRECIO] ${row.sku}: no se vende, precio ${price} y coste ${Number(row.cost) || 0} (céntimos)`);
+    const stock = row.bihr_direct_ok === false || !conPrecio ? 0 : (Number(row.stock) || 0);
     if (stock < line.quantity) stockErrors.push({ id: line.id, requested: line.quantity, available: stock });
     // Unidades con el precio del asesor (las que preparó); el resto, a precio normal.
     const ov = input.overrides?.find((o) => o.productId === line.id && o.unitCents > 0 && o.unitCents < price);

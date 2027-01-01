@@ -226,3 +226,22 @@ describe('porte de los neumáticos', () => {
     expect((await quoteOrder({ cart: [{ id: 1, quantity: 4 }] })).shippingCents).toBe(0);
   });
 });
+
+describe('quoteOrder: nunca vender con pérdidas', () => {
+  beforeEach(() => { db.products = []; db.coupon = null; });
+
+  it.each([
+    ['a 0 € y sin coste', 0, 0],
+    ['por debajo del coste', 5000, 4500],
+  ])('un producto %s cuenta como sin stock', async (_caso, price, cost) => {
+    db.products = [{ id: 1, price, sale_price: 0, promo_price: null, stock: 5, cost }];
+    const q = await quoteOrder({ cart: [{ id: 1, quantity: 1 }] });
+    expect(q.stockErrors).toEqual([{ id: 1, requested: 1, available: 0 }]);
+  });
+
+  it('con margen se vende', async () => {
+    db.products = [{ id: 1, price: 5000, sale_price: 0, promo_price: null, stock: 5, cost: 3000 }];
+    const q = await quoteOrder({ cart: [{ id: 1, quantity: 1 }] });
+    expect(q.stockErrors).toEqual([]);
+  });
+});
